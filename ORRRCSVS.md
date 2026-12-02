@@ -36,6 +36,8 @@ Prefer keeping custom work under `agent/` so merges into `native/` and `port/` s
 
 Follow the VSRustium [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for toolchain and build steps. The agent overlay does not change the build in this scaffold phase.
 
+**Windows (native):** see [`agent/docs/WINDOWS.md`](agent/docs/WINDOWS.md) (MSVC, Zig 0.17, `upstream/`, manual `windows.yml`).
+
 ## Knowledge graph (graphify)
 
 `graphify-out/` is a local knowledge graph of this repo (gitignored). It auto-refreshes:

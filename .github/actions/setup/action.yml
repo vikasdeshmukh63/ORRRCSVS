@@ -48,8 +48,14 @@ runs:
           *) echo "::error::no Zig 0.17.1 archive for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
         curl -fsSL -o "$RUNNER_TEMP/$zig" "https://ziglang.org/download/0.17.1/$zig"
-        # macOS has shasum, not sha256sum.
-        echo "$sha  $RUNNER_TEMP/$zig" | shasum -a 256 -c -
+        # macOS/Linux: shasum or sha256sum. Windows Git Bash has neither; use Python.
+        if command -v shasum >/dev/null 2>&1; then
+          echo "$sha  $RUNNER_TEMP/$zig" | shasum -a 256 -c -
+        elif command -v sha256sum >/dev/null 2>&1; then
+          echo "$sha  $RUNNER_TEMP/$zig" | sha256sum -c -
+        else
+          python -c "import hashlib, pathlib, sys; p=pathlib.Path(sys.argv[1]); h=hashlib.sha256(p.read_bytes()).hexdigest(); assert h == sys.argv[2], (h, sys.argv[2])" "$RUNNER_TEMP/$zig" "$sha"
+        fi
         case "$zig" in
           *.zip) unzip -q "$RUNNER_TEMP/$zig" -d "$RUNNER_TEMP"; dir=${zig%.zip} ;;
           *) tar xJf "$RUNNER_TEMP/$zig" -C "$RUNNER_TEMP"; dir=${zig%.tar.xz} ;;

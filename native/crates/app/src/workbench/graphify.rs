@@ -103,6 +103,7 @@ impl Workbench {
             "Building codebase graph with Graphify. This can take several minutes on large folders…",
         ));
         cx.spawn_in(window, async move |workbench, cx| {
+            let root_display = root.display().to_string();
             let result = cx
                 .background_executor()
                 .spawn(async move { run_graphify_update(&cli, &root) })
@@ -114,7 +115,7 @@ impl Workbench {
                     Ok(()) => {
                         workbench.notify(Notification::new(
                             Severity::Info,
-                            format!("Graphify finished. Open {}/graphify-out/ for graph.html and GRAPH_REPORT.md.", root.display()),
+                            format!("Graphify finished. Open {root_display}/graphify-out/ for graph.html and GRAPH_REPORT.md."),
                         ));
                     }
                     Err(error) => workbench.notify_error(error),

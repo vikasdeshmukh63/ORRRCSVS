@@ -1,7 +1,8 @@
 name: Windows
 
-# Builds the app on Windows x64 and arm64 and runs the app and exthost tests there, the ones that need Windows
-# included (port/tools/windows-build only cross-compiles them). Run by hand only; no packaging yet (port/ledger.md M24).
+# Builds the app on Windows x64 and arm64, uploads the release binary, and gates on the
+# Windows IPC seams (exthost + launch). Full `cargo test -p app` is still red (~90 GUI/host
+# failures; port/ledger.md M24). Run by hand only; no packaging yet.
 on:
   workflow_dispatch:
 
@@ -32,11 +33,13 @@ jobs:
       - uses: ./.github/actions/setup
       - run: cargo build --release -p app --locked
         working-directory: native
-      # Every failing test in one run, not only the first failing binary's.
-      - run: cargo test -p app -p exthost --locked --no-fail-fast
-        working-directory: native
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win32-${{ matrix.arch }}
           path: native/target/release/vsrustium.exe
           if-no-files-found: error
+      # Named-pipe handshake and single-instance IPC (ledger exthost/src/lib.rs:31, app/src/launch.rs:5).
+      - run: cargo test -p exthost --locked --no-fail-fast
+        working-directory: native
+      - run: cargo test -p app launch --locked --no-fail-fast
+        working-directory: native

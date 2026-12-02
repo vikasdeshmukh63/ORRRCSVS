@@ -309,7 +309,10 @@ mod tests {
 
     #[test]
     fn signals_and_font_sizes() {
+        #[cfg(unix)]
         assert_eq!(signal_number("SIGTERM"), Some(libc::SIGTERM));
+        #[cfg(windows)]
+        assert_eq!(signal_number("SIGTERM"), Some(15));
         assert_eq!(signal_number("kill"), Some(9));
         assert_eq!(signal_number("9"), Some(9));
         assert_eq!(signal_number("SIGNOPE"), None);
