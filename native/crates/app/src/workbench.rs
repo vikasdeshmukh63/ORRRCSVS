@@ -300,7 +300,7 @@ use config::service::Settings;
 use config::workspace::Workspace;
 use storage::Storage;
 
-use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, div, prelude::*, px, rgb, svg, transparent_black};
+use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, div, img, prelude::*, px, svg, transparent_black};
 use serde_json::Value;
 
 use crate::commands::Commands;
@@ -2132,16 +2132,16 @@ impl Workbench {
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
-    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo
-    /// in place of upstream's, in the fill and opacity of upstream's letterpress-*.svg for the theme kind.
+    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the Orca logo
+    /// in place of upstream's, at the opacity of upstream's letterpress-*.svg for the theme kind.
     fn watermark(&self, size: f32) -> Div {
-        let color = match self.theme.kind {
-            ThemeKind::Dark => gpui::black().opacity(0.3),
-            ThemeKind::Light => gpui::black().opacity(0.1),
-            ThemeKind::HighContrastDark => rgb(0x3c3c3c).into(),
-            ThemeKind::HighContrastLight => rgb(0xd9d9d9).into(),
+        let opacity = match self.theme.kind {
+            ThemeKind::Dark => 0.3,
+            ThemeKind::Light => 0.1,
+            ThemeKind::HighContrastDark => 0.55,
+            ThemeKind::HighContrastLight => 0.35,
         };
-        div().child(svg().external_path(letterpress_path()).size(px(size)).text_color(color))
+        div().opacity(opacity).child(img(letterpress_path()).size(px(size)))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -2253,12 +2253,11 @@ fn is_tahoe_or_newer() -> bool {
     false
 }
 
-/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's two layers in one fill, cropped to the logo) is
-/// written once to the temporary folder.
+/// The Orca letterpress PNG (black silhouette) is written once to the temporary folder for `img`.
 fn letterpress_path() -> String {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("vsrustium-letterpress-{}.svg", std::process::id()));
-        std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
+        let path = std::env::temp_dir().join(format!("orca-letterpress-{}.png", std::process::id()));
+        std::fs::write(&path, include_bytes!("workbench/orca-letterpress.png")).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     });
     PATH.clone()

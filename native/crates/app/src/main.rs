@@ -1,5 +1,5 @@
 //! The native app: the workbench, themed from the built-in theme files, over the running extension host.
-//! Usage: vsrustium [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
+//! Usage: orca [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
 //! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
 // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
@@ -262,7 +262,7 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    // Artur: user extensions live in ~/.vsrustium/extensions, the default user data dir's extensions folder.
+    // User extensions live in <dataFolderName>/extensions (Orca: ~/.orca/extensions).
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
@@ -1071,8 +1071,9 @@ fn home_dir() -> Option<PathBuf> {
 
 fn default_user_data() -> anyhow::Result<PathBuf> {
     let home = home_dir().ok_or_else(|| anyhow::anyhow!("HOME or USERPROFILE is not set"))?;
-    // Artur: all user data lives in ~/.vsrustium, product.json `dataFolderName`.
-    let dir = home.join(".vsrustium");
+    // User data lives under product.json `dataFolderName` (Orca: ~/.orca).
+    let folder = product::get("dataFolderName").as_str().unwrap_or(".orca");
+    let dir = home.join(folder);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

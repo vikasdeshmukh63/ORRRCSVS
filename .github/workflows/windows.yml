@@ -36,7 +36,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win32-${{ matrix.arch }}
-          path: native/target/release/vsrustium.exe
+          path: native/target/release/orca.exe
           if-no-files-found: error
       # Named-pipe handshake and single-instance IPC (ledger exthost/src/lib.rs:31, app/src/launch.rs:5).
       - run: cargo test -p exthost --locked --no-fail-fast

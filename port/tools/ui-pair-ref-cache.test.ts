@@ -10,7 +10,7 @@ test('the reference cache key follows the fixture, theme, run env and reference 
 	cpSync('port/fixtures/workspace', join(root, 'port/fixtures/workspace'), { recursive: true });
 	cpSync('port/tools/ref-user-data.ts', join(root, 'port/tools/ref-user-data.ts'));
 	mkdirSync(join(root, 'native/target/release'), { recursive: true });
-	writeFileSync(join(root, 'native/target/release/vsrustium'), 'port 1');
+	writeFileSync(join(root, 'native/target/release/orca'), 'port 1');
 	const steps = join(scratch, 'steps.json');
 	writeFileSync(steps, '[{ "shot": "a" }]');
 	const ref = join(scratch, 'ref');
@@ -23,7 +23,7 @@ test('the reference cache key follows the fixture, theme, run env and reference 
 
 	const base = key();
 	expect(key()).toBe(base);
-	writeFileSync(join(root, 'native/target/release/vsrustium'), 'port 2');
+	writeFileSync(join(root, 'native/target/release/orca'), 'port 2');
 	expect(key()).toBe(base);
 
 	expect(key('light')).not.toBe(base);

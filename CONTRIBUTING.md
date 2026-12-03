@@ -11,7 +11,7 @@ git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstrea
 (cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
 bun port/tools/build-exthost
 (cd native && cargo gc build --release -p app)
-native/target/release/vsrustium
+native/target/release/orca
 ```
 
 `port/tools/package-app` (macOS) and `port/tools/package-linux` make the release app; their headers list the options. Run `port/tools/build-exthost` again after a change to `port/patches/` or `port/product.json`.
