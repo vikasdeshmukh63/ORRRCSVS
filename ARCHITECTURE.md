@@ -14,7 +14,7 @@ Upstream VS Code is a checkout of the `1.148.0` tag in `upstream/`. The build re
 
 ## Process model
 
-One app process owns every window. `app/src/main.rs::main` is the entry point of the binary `vsrustium`. The same binary also runs in three short-lived modes, chosen at the top of `main`:
+One app process owns every window. `app/src/main.rs::main` is the entry point of the binary `orca`. The same binary also runs in three short-lived modes, chosen at the top of `main`:
 
 - The CLI. `bin/<applicationName>` starts the binary with `ELECTRON_RUN_AS_NODE=1`, and `app/src/cli.rs::main` handles the command line as upstream's `cli.ts` does. Extension commands (`--install-extension`) run in that process (`app/src/cli_process.rs`). Other command lines start the app.
 - The second instance. `app/src/launch.rs::send_to_running_instance` sends the arguments to the first instance over `<user data>/<version>-main.sock` and exits. The first instance listens with `app/src/launch.rs::listen` and opens the windows in `app/src/launch.rs::handle_launches`.

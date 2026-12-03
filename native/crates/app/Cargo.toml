@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "vsrustium"
+name = "orca"
 path = "src/main.rs"
 
 [lints]
@@ -100,6 +100,9 @@ xkbcommon = { version = "0.8", features = ["x11"] }
 [build-dependencies]
 regex = "1"
 serde_json.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [dev-dependencies]
 exthost = { path = "../exthost", features = ["test-support"] }

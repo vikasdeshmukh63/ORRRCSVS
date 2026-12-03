@@ -27,10 +27,25 @@ fn main() {
         }
     }
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("nls_index.tsv"), index).unwrap();
-    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
-        embed_info_plist();
-        render_app_icons();
+    match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "macos" => {
+            embed_info_plist();
+            render_app_icons();
+        }
+        "windows" => embed_windows_icon(),
+        _ => {}
     }
+}
+
+/// GPUI on Windows loads the first RT_ICON (resource id 1) for the window class.
+fn embed_windows_icon() {
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/assets/orca.ico");
+    println!("cargo::rerun-if-changed={}", icon.display());
+    let mut res = winres::WindowsResource::new();
+    res.set_icon(icon.to_str().expect("UTF-8 icon path"));
+    res.set("ProductName", "Orca");
+    res.set("FileDescription", "Orca");
+    res.compile().expect("embed port/assets/orca.ico");
 }
 
 /// An unbundled executable takes CFBundleName from its `__TEXT,__info_plist` section: the app menu and the Dock

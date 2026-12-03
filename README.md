@@ -118,7 +118,7 @@ git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstrea
 cargo install cargo-gc --version 0.2.0 --locked
 bun port/tools/build-exthost
 (cd native && cargo gc build --release -p app)
-native/target/release/vsrustium
+native/target/release/orca
 ```
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.

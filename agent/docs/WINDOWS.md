@@ -26,7 +26,7 @@ git config core.longpaths true
 
 ## Upstream VS Code checkout
 
-The port reads VS Code from `upstream/` and never edits it. **A bare `vsrustium.exe` (including the CI artifact) is not an installer** — without `upstream/` compiled and `out-exthost/` built, the window opens then exits (look for `Module not found …/out-exthost/bootstrap-exthost.js` in a console redirect).
+The port reads VS Code from `upstream/` and never edits it. **A bare `orca.exe` (including the CI artifact) is not an installer** — without `upstream/` compiled and `out-exthost/` built, the window opens then exits (look for `Module not found …/out-exthost/bootstrap-exthost.js` in a console redirect).
 
 ```sh
 git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
@@ -56,13 +56,13 @@ cargo build --release -p app
 cargo test -p app -p exthost --no-fail-fast
 ```
 
-Binary: `native/target/debug/vsrustium.exe` or `native/target/release/vsrustium.exe`. Run that from the repo after `out-exthost/` exists — do not expect a setup wizard.
+Binary: `native/target/debug/orca.exe` or `native/target/release/orca.exe`. Run that from the repo after `out-exthost/` exists — do not expect a setup wizard.
 
 WebView2 Runtime ships with Windows 10/11; no separate install is usually needed for smoke runs.
 
 ## CI (manual)
 
-[`.github/workflows/windows.yml`](../../.github/workflows/windows.yml) is **`workflow_dispatch` only** (not on every PR). It builds release `app` and runs `cargo test -p app -p exthost` on `windows-latest` (x64) and `windows-11-arm` (arm64), then uploads `vsrustium.exe`.
+[`.github/workflows/windows.yml`](../../.github/workflows/windows.yml) is **`workflow_dispatch` only** (not on every PR). It builds release `app` and runs `cargo test -p app -p exthost` on `windows-latest` (x64) and `windows-11-arm` (arm64), then uploads `orca.exe`.
 
 ```sh
 gh workflow run windows.yml --ref <branch>

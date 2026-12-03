@@ -39,15 +39,15 @@ test('a filter that matches no test fails', () => {
 
 test('a failing test prints its failures block and keeps cargo\'s exit code', () => {
 	const failures = "failures:\n\n---- a stdout ----\nthread 'a' panicked at src/a.rs:3:5:\nleft: 1\nright: 2\n\n\nfailures:\n    a\n\n";
-	const run = cargoTest(`${compiling}running 2 tests\ntest a ... FAILED\ntest b ... ok\n\n${failures}test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass \`-p app --bin vsrustium\`\n`, 101);
+	const run = cargoTest(`${compiling}running 2 tests\ntest a ... FAILED\ntest b ... ok\n\n${failures}test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass \`-p app --bin orca\`\n`, 101);
 	expect(run.exitCode).toBe(101);
-	expect(run.stdout).toBe(`${failures}test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\nerror: test failed, to rerun pass \`-p app --bin vsrustium\`\n`);
+	expect(run.stdout).toBe(`${failures}test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\nerror: test failed, to rerun pass \`-p app --bin orca\`\n`);
 });
 
 test('a compile error prints its diagnostic with the location', () => {
-	const run = cargoTest('   Compiling app v0.1.0\nwarning: unused import\n --> src/b.rs:1:5\n\nerror[E0425]: cannot find function `x`\n --> src/a.rs:4:5\n  |\n4 |     x();\n  |     ^ not found\n\nerror: could not compile `app` (bin "vsrustium" test) due to 1 previous error\n', 101);
+	const run = cargoTest('   Compiling app v0.1.0\nwarning: unused import\n --> src/b.rs:1:5\n\nerror[E0425]: cannot find function `x`\n --> src/a.rs:4:5\n  |\n4 |     x();\n  |     ^ not found\n\nerror: could not compile `app` (bin "orca" test) due to 1 previous error\n', 101);
 	expect(run.exitCode).toBe(101);
-	expect(run.stdout).toBe('error[E0425]: cannot find function `x`\n --> src/a.rs:4:5\n  |\n4 |     x();\n  |     ^ not found\n\nerror: could not compile `app` (bin "vsrustium" test) due to 1 previous error\n');
+	expect(run.stdout).toBe('error[E0425]: cannot find function `x`\n --> src/a.rs:4:5\n  |\n4 |     x();\n  |     ^ not found\n\nerror: could not compile `app` (bin "orca" test) due to 1 previous error\n');
 });
 
 test('a failure without an error or failures block shows the end of the log', () => {

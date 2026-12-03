@@ -13,7 +13,7 @@ dir=$(mktemp -d)
 cp -R port/fixtures/workspace "$dir/workspace"
 mkdir -p "$dir/user-data/User" && echo '{"workbench.startupEditor":"none"}' >"$dir/user-data/User/settings.json"
 cd "$dir" || exit 1
-env -u VSCODE_GPUI_EXTENSIONS PATH=/usr/bin:/bin "$APP/Contents/MacOS/vsrustium" "$dir/workspace" "$dir/workspace/notes.txt" --user-data-dir "$dir/user-data" --disable-workspace-trust >"$dir/log" 2>&1 &
+env -u VSCODE_GPUI_EXTENSIONS PATH=/usr/bin:/bin "$APP/Contents/MacOS/orca" "$dir/workspace" "$dir/workspace/notes.txt" --user-data-dir "$dir/user-data" --disable-workspace-trust >"$dir/log" 2>&1 &
 pid=$!
 for _ in $(seq 40); do grep -q "eager extensions activated" "$dir/log" && break; sleep 1; done
 sleep 2
@@ -27,7 +27,7 @@ fixtures=$VSCODE_SRC/src/vs/workbench/services/textfile/test/node/encoding/fixtu
 cp "$fixtures/some.shiftjis.txt" "$fixtures/some.cp1252.txt" "$dir/workspace/"
 echo '{"workbench.startupEditor":"none","files.autoGuessEncoding":true}' >"$dir/user-data/User/settings.json"
 tests=$repo/port/fixtures/extensions/encoding-guess-tests
-env -u VSCODE_GPUI_EXTENSIONS PATH=/usr/bin:/bin timeout 120 "$APP/Contents/MacOS/vsrustium" "$dir/workspace" --user-data-dir "$dir/user-data" --skip-welcome \
+env -u VSCODE_GPUI_EXTENSIONS PATH=/usr/bin:/bin timeout 120 "$APP/Contents/MacOS/orca" "$dir/workspace" --user-data-dir "$dir/user-data" --skip-welcome \
   --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$dir/guess-log" 2>&1
 guess=$?
 grep -E '^(ok|FAILED) ' "$dir/guess-log" || tail -20 "$dir/guess-log"

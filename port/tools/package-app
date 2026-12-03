@@ -46,10 +46,11 @@ const app = join(contents, 'Resources/app');
 mkdirSync(join(contents, 'MacOS'), { recursive: true });
 mkdirSync(app, { recursive: true });
 
-cpSync(arch === hostArch ? 'native/target/release/vsrustium' : `native/target/${rustTarget}/release/vsrustium`, join(contents, 'MacOS/vsrustium'));
+const exeName = product.applicationName;
+cpSync(arch === hostArch ? `native/target/release/${exeName}` : `native/target/${rustTarget}/release/${exeName}`, join(contents, `MacOS/${exeName}`));
 cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'MacOS/bun'));
 // gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
-const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', 'vsrustium');
+const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', exeName);
 mkdirSync(join(app, 'bin'));
 writeFileSync(join(app, 'bin/code'), shellCommand, { mode: 0o755 });
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
@@ -90,7 +91,7 @@ const plist = {
 	CFBundleDevelopmentRegion: 'en',
 	CFBundleDisplayName: product.nameLong,
 	CFBundleName: product.nameShort,
-	CFBundleExecutable: 'vsrustium',
+	CFBundleExecutable: product.applicationName,
 	CFBundleIconFile: 'AppIcon',
 	CFBundleIconName: 'AppIcon',
 	CFBundleIdentifier: product.darwinBundleIdentifier,

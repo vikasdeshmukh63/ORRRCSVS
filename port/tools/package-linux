@@ -30,7 +30,7 @@ const name = product.applicationName;
 rmSync(out, { recursive: true, force: true });
 const app = join(out, 'resources/app');
 mkdirSync(app, { recursive: true });
-cpSync(join(targetDir, 'release/vsrustium'), join(out, name));
+cpSync(join(targetDir, `release/${name}`), join(out, name));
 // profile.release `debug = "limited"` stays in the ELF on Linux (macOS splits it out): 571 MB with it, the symbols
 // for backtraces stay.
 await Bun.$`strip --strip-debug ${join(out, name)}`;
