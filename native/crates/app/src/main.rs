@@ -252,7 +252,7 @@ fn main() -> anyhow::Result<()> {
         flag_value("--export-default-keybindings").filter(|folder| !folder.starts_with("--")).map_or_else(|| app_root.join("doc"), |folder| working_dir.join(folder))
     });
     // Before any scan: the display language decides the manifests' messages.
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home = home_dir().unwrap_or_default();
     let locale = nls::user_locale(flag_value("--locale").as_deref(), &output::log_levels::argv_file(&home));
     perf::mark("code/willGenerateNls");
     let resolved = exthost::language_packs::resolve_nls(&user_data, &locale);
@@ -571,7 +571,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.apply_proxy_settings();
                 let window_logs = exthost::session::window_logs_path(&user_data);
                 workbench.register_window_log(window_logs.join("renderer.log"));
-                let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                let home = home_dir().unwrap_or_default();
                 workbench.start_logs(output::log_levels::argv_file(&home), window_logs.parent().expect("a session folder").to_path_buf(), cx);
                 workbench.skip_dialogs = development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 workbench.refresh_keyboard_mapper();
@@ -1005,7 +1005,7 @@ fn add_recently_opened<'a>(shared: &mut storage::Storage, workspace: Option<&Wor
 fn open_shared_storage(shared_data: Option<PathBuf>) -> anyhow::Result<storage::Storage> {
     let shared_data = match shared_data {
         Some(dir) => dir,
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".vscode-gpui-shared"),
+        None => home_dir().context("HOME or USERPROFILE is not set")?.join(".vscode-gpui-shared"),
     };
     let dir = shared_data.join("sharedStorage");
     std::fs::create_dir_all(&dir)?;
@@ -1064,10 +1064,16 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
     Ok(extensions)
 }
 
+/// Home directory for user data paths. Windows Explorer sets `USERPROFILE` but not `HOME`.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
 fn default_user_data() -> anyhow::Result<PathBuf> {
-    let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+    let home = home_dir().ok_or_else(|| anyhow::anyhow!("HOME or USERPROFILE is not set"))?;
     // Artur: all user data lives in ~/.vsrustium, product.json `dataFolderName`.
-    let dir = PathBuf::from(home).join(".vsrustium");
+    let dir = home.join(".vsrustium");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
+

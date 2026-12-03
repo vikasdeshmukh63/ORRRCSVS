@@ -32,11 +32,23 @@ pub mod pipe;
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Windows console-subsystem helpers (Bun, Node, ripgrep) flash a terminal unless this flag is set.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Hide the console window of a child process on Windows (no-op elsewhere).
+pub fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+}
 
 use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
@@ -208,6 +220,7 @@ impl ExtensionHost {
             // Bun uploads crash reports to bun.report unless DO_NOT_TRACK is set; the port sends nothing.
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
+        hide_console(&mut command);
         let child = command.spawn()?;
 
         let stream = accept_with_timeout(&mut listener, Duration::from_secs(30))?;

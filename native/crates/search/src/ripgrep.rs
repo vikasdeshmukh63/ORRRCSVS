@@ -2,6 +2,8 @@
 //! share (search/node/ripgrepTextSearchEngine.ts).
 
 use std::io::{BufRead, BufReader, Read};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -60,7 +62,12 @@ pub struct Finished {
 /// Runs ripgrep in `cwd` and hands each stdout line (without the newline) to `on_line` until it returns false, which
 /// kills ripgrep. With `count_symlink_loops` (a run with `--follow`), too many reported loops kill it too.
 pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, count_symlink_loops: bool, on_line: &mut dyn FnMut(&str) -> bool) -> std::io::Result<Finished> {
-    let mut child = Command::new(rg).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut command = Command::new(rg);
+    command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // rg.exe is a console app; without this, each search flashes a terminal on Windows.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let mut child = command.spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
     *cancellation.child.lock().unwrap() = Some(child);

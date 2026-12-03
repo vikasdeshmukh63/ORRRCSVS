@@ -26,15 +26,24 @@ git config core.longpaths true
 
 ## Upstream VS Code checkout
 
-The port reads VS Code from `upstream/` and never edits it:
+The port reads VS Code from `upstream/` and never edits it. **A bare `vsrustium.exe` (including the CI artifact) is not an installer** — without `upstream/` compiled and `out-exthost/` built, the window opens then exits (look for `Module not found …/out-exthost/bootstrap-exthost.js` in a console redirect).
 
 ```sh
 git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
+cd upstream
+# Node 24 is ideal; Node 26 works with the skip flag (CI does the same).
+export VSCODE_SKIP_NODE_VERSION_CHECK=1
+pnpm@12.16.0 install   # or: npx -y pnpm@12.16.0 install
+pnpm run compile
+cd ..
+# Windows `cp -R` can fail on Playwright junctions under sessions e2e tests:
+rm -rf upstream/src/vs/sessions/test/e2e/node_modules
 bun port/tools/build-exthost
 ```
 
 `VSCODE_SRC` defaults to `upstream/` relative to the repo (see crate `build.rs` / `vscode_src.rs`). Missing `upstream/` makes `cargo check -p app` fail early.
+
+If native modules fail with **MSB8040 Spectre-mitigated libraries**, install “MSVC Spectre-mitigated libs” in Visual Studio Installer (Individual components), or temporarily set `"SpectreMitigation": "false"` in the failing package’s `binding.gyp` and rebuild that package.
 
 ## Build and test
 
@@ -47,7 +56,7 @@ cargo build --release -p app
 cargo test -p app -p exthost --no-fail-fast
 ```
 
-Binary: `native/target/debug/vsrustium.exe` or `native/target/release/vsrustium.exe`.
+Binary: `native/target/debug/vsrustium.exe` or `native/target/release/vsrustium.exe`. Run that from the repo after `out-exthost/` exists — do not expect a setup wizard.
 
 WebView2 Runtime ships with Windows 10/11; no separate install is usually needed for smoke runs.
 

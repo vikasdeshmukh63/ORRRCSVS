@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use exthost::Waker;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
-use gpui::{App, Context, Window, WindowHandle};
+use gpui::{App, Context, QuitMode, Window, WindowHandle};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
 #[cfg(target_os = "macos")]
@@ -95,10 +95,9 @@ impl Workbench {
         self.lifecycle.session_ended = Some(ended);
     }
 
-    /// `reload` and opening a workspace in this window: after the shutdown vetoes this window closes, and once its
-    /// session let go of the workspace storage a window opens on `folder` (a folder or workspace file) in the same
-    /// place, as the reference renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded
-    /// empty window keeps its backups.
+    /// `reload` and opening a workspace in this window: after the shutdown vetoes, Load opens the folder window first
+    /// then closes this one (so Windows does not quit on an empty window list); Reload waits for the session to release
+    /// workspace storage, then opens `folder` under `QuitMode::Explicit`. A reloaded empty window keeps its backups.
     pub(super) fn relaunch(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
@@ -121,12 +120,27 @@ impl Workbench {
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
+            // Open Folder (Load): open the replacement first so Windows never sees zero windows (GPUI
+            // QuitMode::Default quits on last-window-close, and waiting on session_ended left a long blank).
+            // Reload: same workspace storage must be released first, so wait then open under Explicit.
+            if reason == ShutdownReason::Load {
+                open_window_or_log(request, cx);
+                window.remove_window();
+                return;
+            }
+            cx.set_quit_mode(QuitMode::Explicit);
             window.remove_window();
             cx.spawn(async move |_, cx| {
                 if let Some(ended) = ended {
                     let _ = ended.await;
                 }
-                let _ = cx.update(|cx| open_window_or_log(request, cx));
+                let _ = cx.update(|cx| {
+                    open_window_or_log(request, cx);
+                    cx.set_quit_mode(QuitMode::Default);
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                });
             })
             .detach();
         });

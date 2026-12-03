@@ -63,14 +63,16 @@ fn guess(bytes: &[u8], candidates: Option<Value>) -> Option<String> {
 }
 
 fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
-    let mut child = Command::new(exthost::Runtime::Bun.executable())
+    let mut command = Command::new(exthost::Runtime::Bun.executable());
+    command
         .args(["--eval", include_str!("encoding_guess/worker.mjs")])
         .env("VSCODE_NODE_MODULES", app_root.join("node_modules"))
         .env("DO_NOT_TRACK", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    exthost::hide_console(&mut command);
+    let mut child = command.spawn()?;
     Ok(Worker { stdin: child.stdin.take().expect("piped"), stdout: BufReader::new(child.stdout.take().expect("piped")) })
 }
 
