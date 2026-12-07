@@ -39,6 +39,7 @@ mod navigation;
 mod editor_history;
 mod explorer;
 mod extension_enablement;
+mod extension_host_start;
 mod extension_point_messages;
 mod extension_recommendations;
 mod extensions_model;
@@ -142,7 +143,6 @@ mod workspace_trust;
 mod x11;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -151,26 +151,17 @@ use config::registry::Registry;
 use config::service::Settings;
 use config::workspace::Workspace;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
-use exthost::extension_management::{UserExtensions, WindowExtensions, add_user_extensions};
-use exthost::main_thread_configuration::MainThreadConfiguration;
-use exthost::main_thread_files::MainThreadFiles;
-use exthost::main_thread_secret_state::MainThreadSecretState;
+use exthost::extension_management::{UserExtensions, add_user_extensions};
 use exthost::main_thread_storage::MainThreadStorage;
-use exthost::main_thread_workspace::MainThreadWorkspace;
-use exthost::rpc::Arg;
 use exthost::scan::{ScannedExtension, scan_builtin_extensions};
-use exthost::session::{ForwardedRequest, Session, SessionPaths, init_data, workspace_data};
-use exthost::{ExtensionHost, HostOptions, Inbox, Runtime, WakingSender};
-use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedSender, unbounded};
+use exthost::session::SessionPaths;
+use exthost::Runtime;
 use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size};
 use gpui_platform::application;
 use serde_json::json;
-use storage::state::FileStorage;
 use anyhow::Context as _;
-use host_sync::HostSync;
+use extension_host_start::{HostLaunch, HostProcess, HostStart};
 use languages::Languages;
-use main_thread::{HostRequest, WorkbenchMainThread};
 use theme::load_theme;
 use workbench::Workbench;
 
@@ -501,7 +492,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         }
         settings.update_workspace_trust(false);
     }
-    let window_extensions = WindowExtensions { builtins: builtins.clone(), user: user_extensions.clone_for_profile(), running: extensions.clone(), proposed_api: proposed_api.clone() };
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings, cx)?,
@@ -510,7 +500,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let color_themes = theme::color_themes(&extensions)?;
     let settings = Arc::new(Mutex::new(settings));
     let keybindings_file = profile.current.keybindings_resource.clone();
-    let session_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     // Same size as the reference capture in port/tools/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
@@ -549,20 +538,10 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         cx.open_window(options, |window, cx| {
             perf::mark("code/willStartWorkbench");
             cx.new(|cx| {
-                let (sender, mut receiver) = unbounded::<String>();
-                let (host_sender, host_receiver) = channel();
-                let (request_sender, requests) = unbounded::<ForwardedRequest>();
-                let (reply_sender, replies) = channel::<(u32, Result<serde_json::Value, serde_json::Value>)>();
-                let inbox = Inbox::default();
-                let reply_sender = WakingSender::new(reply_sender, inbox.waker());
-                let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
-                let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages: host_receiver, waiting: Vec::new(), content_providers: Default::default(), extensions: window_extensions };
                 let languages = Languages::new(&extensions);
-                let mut host = HostSync::new(WakingSender::new(host_sender, inbox.waker()));
+                let (host_start, mut host) = HostStart::new(theme.kind, &languages);
                 host.configuration_scopes = development.is_some();
-                host.send_color_theme(theme.kind);
                 perf::mark("code/willCreateWorkbenchContributions/1");
-                host.send_language_ids(&languages);
                 let mut workbench = Workbench::new(theme, app_root.clone(), workspace.clone(), languages, settings.clone(), host, cx);
                 perf::mark("code/didCreateWorkbench");
                 perf::mark("code/didCreateWorkbenchContributions/2");
@@ -610,7 +589,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 }
                 workbench.restore_profile_state(storage.profile.clone(), application_storage);
                 workbench.restore_workspace_state(storage.workspace.clone());
-                let workspace_trusted = workspace_trust.is_trusted();
                 workbench.workspace_trust = workspace_trust;
                 workbench.shared_storage = shared_storage;
                 workbench.watch_recently_opened(window, cx);
@@ -653,39 +631,14 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 if let Some(url) = &open_url {
                     workbench.open_protocol_url(url, window, cx);
                 }
-                let (session_ended, ended) = futures::channel::oneshot::channel::<()>();
-                workbench.watch_session_end(session_closed.clone(), inbox.waker(), ended, cx);
-                let start = workbench.extension_host_started(cx);
-                std::thread::Builder::new()
-                    .name("exthost-session".into())
-                    .spawn(move || {
-                        let runs_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
-                        if let Err(error) = run_extension_host(runtime, app_root, extensions, settings, storage, workspace_trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, inbox, &sender, &session_closed) {
-                            if runs_tests {
-                                eprintln!("extension host failed: {error:#}");
-                                std::process::exit(1);
-                            }
-                            let _ = sender.unbounded_send(format!("extension host failed: {error:#}"));
+                let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
+                workbench.host_launch = Some(launch.clone());
+                let activated = workbench.spawn_extension_host(host_start, launch, development, window, cx);
+                if let Some(path) = screenshot {
+                    cx.spawn_in(window, async move |workbench, cx| {
+                        if activated.await.is_err() {
+                            return;
                         }
-                        let _ = session_ended.send(());
-                    })
-                    .expect("spawn exthost session thread");
-                workbench::extension_host_restart::serve_host_requests(requests, reply_sender, window, cx);
-                workbench::extension_host_restart::serve_main_thread_requests(main_thread_requests, window, cx);
-                cx.spawn_in(window, async move |workbench, cx| {
-                    while let Some(line) = receiver.next().await {
-                        eprintln!("{line}");
-                        if line == EXITED_LINE {
-                            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
-                        }
-                        if line.starts_with(HANDSHAKE_PREFIX) {
-                            let _ = workbench.update(cx, |workbench, _| {
-                                workbench.host.installed_extensions_registered = true;
-                                workbench.store_custom_editors_memento();
-                            });
-                            perf::mark("code/didLoadExtensions");
-                        }
-                        let (true, Some(path)) = (line.starts_with(ACTIVATED_PREFIX), screenshot.as_ref()) else { continue };
                         // Captured once eager extensions are up, so the frame shows the workbench as the host left it.
                         cx.background_executor().timer(Duration::from_millis(500)).await;
                         if !screenshot_keys.is_empty() {
@@ -712,15 +665,15 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                         workbench.update(cx, |workbench, _| workbench.input_carets_hidden = true).ok();
                         cx.update(|window, _| window.refresh()).ok();
                         cx.background_executor().timer(Duration::from_millis(100)).await;
-                        let saved = cx.update(|window, _| save_screenshot(window, path)).and_then(|result| result);
+                        let saved = cx.update(|window, _| save_screenshot(window, &path)).and_then(|result| result);
                         if let Err(error) = saved {
                             eprintln!("screenshot failed: {error:#}");
                             std::process::exit(1);
                         }
                         cx.update(|_, cx| cx.quit()).ok();
-                    }
-                })
-                .detach();
+                    })
+                    .detach();
+                }
                 perf::mark("code/didStartWorkbench");
                 workbench.restored_at = Some(std::time::Instant::now());
                 workbench
@@ -734,115 +687,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     Ok(window)
 }
 
-/// The extension host bundle: in the app files of VSRustium.app, else port/tools/build-exthost's output in the checkout.
-fn exthost_entry(app_root: &Path) -> PathBuf {
-    let bundled = app_root.join("out-exthost/bootstrap-exthost.js");
-    if bundled.is_file() {
-        return bundled;
-    }
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../out-exthost/bootstrap-exthost.js")).to_path_buf()
-}
-
-/// Owns the session for the life of the app: handshake, one call each way, then serves host requests and
-/// forwards what the workbench tells the host.
-// It takes what main parsed for the session thread; a struct for one call site would only rename the list.
-#[allow(clippy::too_many_arguments)]
-fn run_extension_host(
-    runtime: Runtime,
-    app_root: PathBuf,
-    extensions: Vec<ScannedExtension>,
-    settings: Arc<Mutex<Settings>>,
-    mut storage: MainThreadStorage,
-    workspace_trusted: bool,
-    user_data: PathBuf,
-    workspace: Option<Workspace>,
-    development: Option<ExtensionDevelopment>,
-    host_debug: ExtensionHostDebug,
-    main_thread: WorkbenchMainThread,
-    workbench_requests: UnboundedSender<ForwardedRequest>,
-    workbench_replies: Receiver<(u32, Result<serde_json::Value, serde_json::Value>)>,
-    inbox: Inbox,
-    status: &UnboundedSender<String>,
-    window_closed: &std::sync::atomic::AtomicBool,
-) -> anyhow::Result<()> {
-    let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
-    let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
-    let mut init = init_data(&paths, &extensions, &VERSION);
-    init["quality"] = json!(product::quality());
-    // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
-    init["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
-    // StateService of main.ts: `storage.json` in the global storage folder.
-    let global_storage = user_data.join("User/globalStorage");
-    std::fs::create_dir_all(&global_storage)?;
-    init["telemetryInfo"] = storage.telemetry_info(&mut FileStorage::open(&global_storage.join("storage.json")));
-    if let Some(development) = &development {
-        development.add_to_init_data(&mut init);
-    }
-    init["environment"]["isExtensionDevelopmentDebug"] = json!(host_debug.port.is_some());
-    let entry = exthost_entry(&app_root);
-    let (runtime, extra_args) = match host_debug.port {
-        Some(port) => (Runtime::Node, host_debug.node_args(port)),
-        None => (runtime, Vec::new()),
-    };
-    let waker = inbox.waker();
-    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env.into_iter().chain(files::unc::utility_process_env()).collect(), extra_args, inbox }, &init)?;
-    let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
-    let mut session = Session::new(host);
-    let folders: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
-    let mut watched = Vec::new();
-    for folder in &folders {
-        let excludes = settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(folder), ..Overrides::default() });
-        let excludes: Vec<String> = excludes.as_ref().and_then(|excludes| excludes.as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
-        watched.push((folder.clone(), excludes));
-    }
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone())?);
-    session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
-    session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
-    session.storage = Some(storage);
-    session.workspace_trusted = workspace_trusted;
-    // secrets.ts: without encryption the secret storage falls back to memory.
-    session.secrets = Some(match extension_tests {
-        true => MainThreadSecretState::in_memory(),
-        false => MainThreadSecretState::keychain().unwrap_or_else(|error| {
-            eprintln!("[secrets] the Keychain is unavailable, secrets stay in memory: {error}");
-            MainThreadSecretState::in_memory()
-        }),
-    });
-    session.forward(&["MainThreadCommands", "MainThreadComments", "MainThreadCustomEditors", "MainThreadDebugService", "MainThreadDecorations", "MainThreadDiagnostics", "MainThreadDialogs", "MainThreadDownloadService", "MainThreadEditorInsets", "MainThreadEditorTabs", "MainThreadGitHub", "MainThreadLanguageFeatures", "MainThreadLanguages.$removeLanguageStatus", "MainThreadLanguages.$setLanguageStatus", "MainThreadLogger", "MainThreadMessageService", "MainThreadNotebook", "MainThreadNotebookDocuments", "MainThreadNotebookEditors", "MainThreadNotebookKernels", "MainThreadNotebookRenderers", "MainThreadOutputService", "MainThreadProgress", "MainThreadQuickDiff", "MainThreadQuickOpen", "MainThreadSCM", "MainThreadStatusBar", "MainThreadTask", "MainThreadTerminalService", "MainThreadTerminalShellIntegration", "MainThreadTesting", "MainThreadTimeline", "MainThreadTreeViews", "MainThreadUriOpeners", "MainThreadUrls", "MainThreadUrls.$registerUriHandler", "MainThreadUrls.$unregisterUriHandler", "MainThreadWebviewPanels", "MainThreadWebviewViews", "MainThreadWebviews", "MainThreadWindow.$openUri", "MainThreadWorkspace"], move |request| {
-        let _ = workbench_requests.unbounded_send(request);
-    }, workbench_replies);
-    session.main_thread = Some(Box::new(main_thread));
-    session.notify("ExtHostStatusBar", "$acceptStaticEntries", vec![json!(main_thread_status_bar::static_entry_dtos(&extensions))]);
-    perf::mark("code/willStartExtensionHost");
-    session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
-    perf::mark("code/didStartExtensionHost");
-    // No timeout: a host paused in a debugger answers once it runs on.
-    let reply = session.request("ExtHostExtensionService", "$test_latency", vec![Arg::Json(json!(7))], None)?;
-    let _ = status.unbounded_send(format!("main -> host: $test_latency(7) = {reply:?}"));
-    let _ = status.unbounded_send(format!("host -> main: {} requests so far", session.log.host_calls.values().sum::<u32>()));
-    let _ = status.unbounded_send(format!("{ACTIVATED_PREFIX}{}", session.log.activated.join(", ")));
-    if development.is_some_and(|development| development.tests_path.is_some()) {
-        session.execute_extension_tests();
-    }
-    // Workbench changes, answers, file events and the window's close wake the wait (`exthost::Waker`).
-    loop {
-        // A closed window's host goes with its session (ExtensionHost's drop terminates it).
-        if window_closed.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(());
-        }
-        session.flush_main_thread();
-        if !session.pump(session.idle_timeout())? {
-            break;
-        }
-    }
-    if let Some(code) = session.extension_tests_exit_code() {
-        drop(session);
-        std::process::exit(code);
-    }
-    let _ = status.unbounded_send(EXITED_LINE.into());
-    Ok(())
-}
-
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
 
@@ -852,10 +696,6 @@ fn version_for_quality(quality: Option<&str>) -> String {
         _ => "1.148.0".to_owned(),
     }
 }
-
-const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
-const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
-const EXITED_LINE: &str = "extension host exited";
 
 /// The OS whose key conventions gpui-fast's keystroke parsing and printing take, before an `App` exists.
 fn host_os() -> gpui::OperatingSystem {
@@ -1056,16 +896,27 @@ fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
 }
 
 /// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev
-/// system extensions.
+/// system extensions and, run from a checkout, the port's own (port/extensions, which a package copies into `extensions`).
 pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
     let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
     let mut extensions = scan_builtin_extensions(&extensions_dir)?;
-    extensions.extend(exthost::scan::scan_dev_system_extensions(app_root)?);
+    let lists = ["builtInExtensions", "portBuiltInExtensions"].map(|key| product::get(key).as_array().into_iter().flatten());
+    let names = lists.into_iter().flatten().filter_map(|extension| extension["name"].as_str());
+    extensions.extend(exthost::scan::scan_dev_system_extensions(app_root, names)?);
+    if !product::is_bundled(app_root) {
+        extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions")))?);
+    }
     Ok(extensions)
 }
 
-/// Home directory for user data paths. Windows Explorer sets `USERPROFILE` but not `HOME`.
-fn home_dir() -> Option<PathBuf> {
+#[test]
+fn a_checkout_run_scans_the_port_extensions() {
+    let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
+    assert!(ids.iter().any(|id| id == "vsrustium.apache") && ids.iter().any(|id| id == "vsrustium.dotenv-intellisense"), "{ids:?}");
+}
+
+/// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 

@@ -77,20 +77,20 @@ impl Workbench {
         }
         let mut elements = running.work.model_elements(direction == Direction::Undo);
         // `SingleModelEditStackElement.undo` throws for a model that went without invalidating its elements.
-        if elements.iter().any(|element| self.editors.model(&element.scheme, &element.path).is_none()) {
+        if elements.iter().any(|element| self.editors.model(&element.resource.scheme, &element.resource.path).is_none()) {
             drop(elements);
             service.borrow_mut().fail(running);
             return Next::Done;
         }
         let active = self.editors.active().map(|editor| editor.document().uri_string());
         for element in elements.iter_mut() {
-            if active.as_ref() == Some(&element.uri) {
+            if active.as_ref() == Some(&element.resource.uri) {
                 drop(self.run_on_active_editor(|editor| editor.apply_stack_element(element, direction), cx));
                 continue;
             }
-            let model = self.editors.model_mut(&element.scheme, &element.path).expect("checked above");
+            let model = self.editors.model_mut(&element.resource.scheme, &element.resource.path).expect("checked above");
             if let Some(change) = model.apply_stack_element(element, direction) {
-                self.send_model_edit(&element.scheme, &element.path, &change, cx);
+                self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
         }
         drop(elements);

@@ -57,9 +57,8 @@ impl Workbench {
             if !model.is_dirty() || self.editor_is_saving(model) {
                 continue;
             }
-            let mut tabs = self.editors.editors.iter().chain(self.editors.other_groups.iter().flat_map(|group| &group.editors));
             // editorService.ts `isOpened` matches an editor's resource: a diff or merge editor's edited side.
-            if !tabs.any(|tab| self.editors.editor_model(tab).document().is(&scheme, &path)) {
+            if !self.editors.all_tabs().any(|tab| self.editors.editor_model(tab).document().is(&scheme, &path)) {
                 self.editors.open_inactive(&scheme, &path);
             }
         }

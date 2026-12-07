@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::quick_diff::{ChangeKind, QuickDiffChange};
 use super::{EditorMetrics, LineNumbers, Workbench};
+use crate::editor::Reveal;
+use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId};
@@ -14,8 +16,6 @@ use crate::workbench::hover::HoverOptions;
 /// zoneWidget.ts: the arrow is `round(lineHeight / 3)` high, the frame `frameWidth` 1.
 const ARROW_HEIGHT: f32 = 6.;
 const FRAME_WIDTH: f32 = 1.;
-/// peekView.ts `_doLayout`: `ceil(lineHeight * 1.2)`.
-const HEAD_HEIGHT: f32 = 22.;
 
 /// The shown widget: its zone in the editor of `model_id`, the change it shows, and the inline diff its embedded
 /// editor (`EditorGroup::peek_editor`, `PeekOwner::QuickDiff`) draws.
@@ -201,7 +201,7 @@ impl Workbench {
         let position = Position::new(changes[index].start.max(1) - 1, 0);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::Center, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -250,7 +250,7 @@ impl Workbench {
             editor.set_selections(vec![Selection::caret(position)]);
             let below = Position::new((position.line + 1).min(editor.document().lines.len() - 1), 0);
             editor.reveal_range(below, below, VerticalReveal::CenterIfOutsideViewport, viewport);
-            self.host.send_selection(editor, "api");
+            self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
             self.editor_scrolled(cx);
         }
         cx.notify();
@@ -275,7 +275,7 @@ impl Workbench {
     /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high.
     fn reveal_quick_diff_change(&mut self, change: &QuickDiffChange, height: f32) {
         let Some(embedded) = self.editors.peek_editor(PeekOwner::QuickDiff).map(|editor| editor.model_id) else { return };
-        let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - HEAD_HEIGHT - 1.;
+        let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - self.peek_head_height() - 1.;
         let viewport = Viewport { height: body_height, sticky_scroll_lines: 0, ..self.code_editor_viewport(embedded) };
         let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::QuickDiff).expect("just shown");
         peek.viewport = viewport;
@@ -330,7 +330,7 @@ impl Workbench {
     /// `QuickDiffEditorController.close`.
     pub(in crate::workbench) fn close_quick_diff(&mut self, cx: &mut Context<Self>) {
         let Some(widget) = self.quick_diffs.widget.take() else { return };
-        if let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.model_id == widget.model_id) {
+        if let Some(editor) = self.editors.all_tabs_mut().find(|editor| editor.model_id == widget.model_id) {
             editor.remove_view_zone(widget.zone_id);
         }
         self.drop_peek_editor(PeekOwner::QuickDiff);
@@ -465,9 +465,10 @@ impl Workbench {
             .children(picker)
             .child(div().whitespace_nowrap().text_color(self.color("peekViewTitleLabel.foreground")).child(editor.document().name()))
             .child(div().whitespace_nowrap().ml(px(0.5 * 0.9 * 13.)).text_size(px(0.9 * 13.)).text_color(self.color("peekViewTitleDescription.foreground")).child(detail));
+        let head_height = self.peek_head_height();
         let head = div()
-            .h(px(HEAD_HEIGHT))
-            .line_height(px(HEAD_HEIGHT))
+            .h(px(head_height))
+            .line_height(px(head_height))
             .flex()
             .justify_between()
             .flex_nowrap()
@@ -475,7 +476,7 @@ impl Workbench {
             .when_some(self.theme.color("peekViewTitle.background"), |head, color| head.bg(color))
             .child(title)
             .child(self.quick_diff_actions(editor, entry, widget, window, cx));
-        let body = self.quick_diff_body(container_height - HEAD_HEIGHT, window, cx);
+        let body = self.quick_diff_body(container_height - head_height, window, cx);
         let container = div()
             .absolute()
             .top(px(ARROW_HEIGHT))
@@ -604,7 +605,7 @@ impl Workbench {
     /// diffEditorWidget.ts inline: the original editor up to its line numbers, scrolled with the embedded editor; a
     /// change's original lines face its deleted lines, and its added lines leave a gap below them.
     fn quick_diff_original_numbers(&self, original: &OpenEditor, embedded: &OpenEditor, diff: &diff::LinesDiff, height: f32, window: &mut Window) -> Div {
-        let metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
+        let metrics = EditorMetrics::measure(window, self.editor_font(original, window), original.document().lines.len(), LineNumbers::On);
         let line_height = metrics.line_height;
         let added_below = |line: usize| diff.changes.iter().filter(|change| change.original.end - 1 == line).map(|change| change.modified.len()).sum::<usize>() as f32 * line_height;
         let scroll_top = embedded.scroll.top;
@@ -625,7 +626,7 @@ impl Workbench {
             .h_full()
             .relative()
             .overflow_hidden()
-            .font_family(super::EDITOR_FONT)
+            .font_family(metrics.font_family)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .children(rows)
@@ -764,5 +765,20 @@ mod tests {
         assert_ne!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
         run("closeQuickDiff", cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.peek_editor(PeekOwner::QuickDiff).is_none()));
+    }
+
+    /// zoneWidget.ts `ZoneWidget.dispose` removes the zone from its own editor: the peek closed after its editor moved
+    /// to another group leaves no empty zone behind.
+    #[gpui::test]
+    fn closing_the_quick_diff_in_another_group_removes_its_zone(cx: &mut gpui::TestAppContext) {
+        let originals = [("", "one\ntwo\nthree", QuickDiffKind::Primary, "git.quickDiffProvider")];
+        let (workbench, cx) = quick_diff_window(cx, "other-group", "one\nTWO\nthree", &originals);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.dirtydiff.next", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let zones = |workbench: &Workbench| workbench.editors.all_tabs().find(|editor| editor.document().scheme == "file").unwrap().view_zones.len();
+        assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 1, "the peek's zone");
+        crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+        workbench.update(cx, |workbench, cx| workbench.close_quick_diff(cx));
+        assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
     }
 }

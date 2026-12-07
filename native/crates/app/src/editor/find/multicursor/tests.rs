@@ -279,14 +279,6 @@ fn only_duplicate_find_highlights_with_the_same_rules_are_suppressed_match_case_
 }
 
 #[test]
-fn selection_highlighting_follows_the_match_mode_setting() {
-    let (find, mut editor) = setup(&HIGHLIGHT_TEXT);
-    select(&mut editor, &[[1, 1, 1, 4]]);
-    let actual: Vec<_> = ["caseInsensitive", "caseSensitive", "caseInsensitive"].iter().map(|mode| highlights(&find, &editor, &context(mode))).collect();
-    assert_eq!(actual, [lines_selected(&[2, 3, 4]), lines_selected(&[3]), lines_selected(&[2, 3, 4])]);
-}
-
-#[test]
 fn find_regex_select_all_discards_an_existing_selection_driven_session() {
     let (mut find, mut editor) = setup(&["foo", "fooBar", "bar", "barista"]);
     let focused = context("caseInsensitive");

@@ -332,6 +332,28 @@ fn each_problems_marker_keeps_its_quick_fixes(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems_quick_fix_icon(&first), None, "a changed resource's markers are new ones"));
 }
 
+/// markersTreeViewer.ts `MarkerViewModel` asks `modelService.getModel(resource)`, whichever group shows it: a Problems
+/// row of a file open only in another group gets its fixes at once.
+#[gpui::test]
+fn a_problems_marker_of_a_file_in_another_group_gets_its_quick_fixes(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x = y\n", cx);
+    answer(&receiver, json!([]), cx);
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    answer(&receiver, json!([]), cx);
+    let uri = json!({ "scheme": "file", "path": test_dir().join("a.ts").to_string_lossy() });
+    let marker = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
+    let marker = workbench.update_in(cx, |workbench, _, cx| {
+        workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
+        let marker = workbench.diagnostics.service.read(crate::markers::ReadOptions::default()).remove(0);
+        workbench.problems_marker_hovered(&marker, cx);
+        marker
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    answer(&receiver, json!([edit_action("Fix", "f")]), cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems_quick_fix_icon(&marker), Some("lightbulb")));
+}
+
 #[gpui::test]
 fn a_kind_command_applies_a_single_action_and_reports_none(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);

@@ -488,3 +488,29 @@ fn explorer_rows_show_their_coverage(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(user).unwrap();
 }
+
+/// codeCoverageDecorations.ts `CodeCoverageDecorations` and `CoverageToolbarWidget` are contributions of every code
+/// editor: a file with coverage shown only in another group gets its inline ranges and its toolbar's zone.
+#[gpui::test]
+fn a_file_with_coverage_in_another_group_gets_its_inline_ranges_and_toolbar(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-other-group", TESTS, cx);
+    let user = std::env::temp_dir().join(format!("vsrustium-coverage-other-group-user-{}", std::process::id()));
+    let path = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        open_inline_details(workbench, window, cx);
+        workbench.editors.active().expect("the test file").document().path.clone()
+    });
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("testing.coverageToolbarEnabled", Some(&json!(true))).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let (ranges, zone) = workbench.read_with(cx, |workbench, _| {
+        let moved = workbench.editors.model("file", &path).expect("the moved editor").model_id;
+        (workbench.testing.coverage.inline.get(&moved).map_or(0, Vec::len), workbench.testing.coverage.toolbar_zones.contains_key(&moved))
+    });
+    assert_eq!((ranges, zone), (2, true));
+    std::fs::remove_dir_all(user).unwrap();
+}

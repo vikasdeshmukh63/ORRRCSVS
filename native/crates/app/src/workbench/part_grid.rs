@@ -1,11 +1,12 @@
 //! The workbench's part grid (browser/layout.ts): part sizes and visibility in `LayoutStateModel`'s storage keys,
 //! the sashes between the parts, and the layout commands of layoutActions.ts.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
+    AnyElement, Context, CursorStyle, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
     prelude::FluentBuilder, px,
 };
 use serde_json::{Value, json};
@@ -13,12 +14,15 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::layout::{Alignment, Arrangement, Grid, Part, PartSizes, Position, Sash, card_margins};
 use super::part_view::CachedPart;
+use super::transition::{Transition, ease_out, next_frame, toggle};
 use crate::commands::Outcome;
 use crate::split_view::SashState;
 
 /// `workbench.sash.hoverDelay` and `workbench.sash.size` defaults.
 const SASH_HOVER_DELAY: f64 = 300.;
 const SASH_SIZE: f32 = 4.;
+/// sash.css `.monaco-sash:before`: `transition: background-color 0.1s ease-out`.
+const SASH_HIGHLIGHT_TRANSITION: Duration = Duration::from_millis(100);
 /// `LayoutStateModel.STORAGE_PREFIX`.
 const STORAGE_PREFIX: &str = "workbench.";
 /// `LayoutStateKeys` of the panel's place: position in workspace storage, alignment in profile storage.
@@ -47,6 +51,8 @@ pub(super) struct PartGrid {
     /// The main part's visible editors (each grid group's active editor) at the last editor change; `None` until the
     /// first one, as layout.ts listens only after `whenRestored`.
     visible_editors: Option<Vec<u32>>,
+    /// The highlight opacity of every sash in the window that is active or fading out, by element id.
+    sash_highlights: RefCell<HashMap<ElementId, Transition<1>>>,
 }
 
 /// `LayoutStateKeys`' visibility key of a part and its default; the side bar defaults to hidden in an empty window.
@@ -389,6 +395,15 @@ impl Workbench {
         self.setting("workbench.sash.size").as_f64().map_or(SASH_SIZE, |size| (size as f32).clamp(1., 8.))
     }
 
+    /// The `:before` of a sash as `highlight` with `sash.hoverBorder` fading in as sash `id` turns active (hovered
+    /// after the delay, or dragged) and out after it; `None` once it faded out.
+    pub(super) fn sash_highlight(&self, id: impl Into<ElementId>, active: bool, highlight: Div) -> Option<Div> {
+        let (opacity, moving) = toggle(&self.part_grid.sash_highlights, id.into(), active, SASH_HIGHLIGHT_TRANSITION, ease_out, !self.is_motion_reduced())?;
+        let mut color = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
+        color.a *= opacity;
+        Some(highlight.bg(color).when(moving, |highlight| highlight.child(next_frame())))
+    }
+
     /// `workbench.sash.hoverDelay` (0..2000 in its schema) before a hovered sash shows its border (`setGlobalHoverDelay`).
     pub(super) fn sash_hover_delay(&self) -> Duration {
         Duration::from_millis(self.setting("workbench.sash.hoverDelay").as_f64().map_or(SASH_HOVER_DELAY, |delay| delay.clamp(0., 2000.)) as u64)
@@ -604,7 +619,6 @@ impl Workbench {
         let id = ("part-sash", sash.branch * 16 + sash.index);
         let grid = self.part_grid.grid.as_ref().expect("sashes are drawn with the grid");
         let active = self.part_grid.hovered == Some(sash) || grid.dragged_sash() == Some(sash);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         // floatingPanels.css: a vertical sash's highlight stops `--modern-ui-floating-card-statusbar-margin` above the status bar.
         let compact = grid.is_compact();
         let highlight_inset = if vertical && !compact { super::layout::CARD_MARGIN } else { 0. };
@@ -617,7 +631,7 @@ impl Workbench {
             .h(px(height))
             // sashHandles.css: compact cards meet edge to edge, without grips.
             .when(!active && !compact && !self.part_grid.grippers_hidden, |element| element.child(self.sash_gripper(vertical, width, height)))
-            .when(active, |sash| sash.child(div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).rounded(px(self.sash_hover_size() / 2.)).bg(hover_border)));
+            .children(self.sash_highlight(id, active, div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).rounded(px(self.sash_hover_size() / 2.))));
         let cursor = match (vertical, state) {
             (true, SashState::AtMinimum) => CursorStyle::ResizeRight,
             (true, SashState::AtMaximum) => CursorStyle::ResizeLeft,

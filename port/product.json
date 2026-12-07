@@ -437,5 +437,22 @@
 			"chatSessionCustomizationProvider",
 			"contribEditorContentMenu"
 		]
-	}
+	},
+	"portBuiltInExtensions": [
+		{
+			"name": "tombi-toml.tombi",
+			"version": "1.11.4",
+			"activationEvents": [
+				"onLanguage:toml",
+				"onLanguage:cargoLock"
+			]
+		},
+		{
+			"name": "christian-kohler.path-intellisense",
+			"version": "2.8.0",
+			"activationEvents": [
+				"onLanguage"
+			]
+		}
+	]
 }

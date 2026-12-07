@@ -56,3 +56,36 @@ fn ordered_sorts_by_score_then_builtin_then_newest() {
     features.register("$registerHoverProvider", vec![json!(7), json!([{ "language": "typescript", "exclusive": true }])]);
     assert_eq!(handles(&features), [7]);
 }
+
+/// extHost.protocol.ts `MainThreadLanguageFeaturesShape`: each `$register*` method's arguments land in the named
+/// field of their position.
+#[test]
+fn register_decodes_each_method_at_its_protocol_positions() {
+    let mut features = LanguageFeatures::default();
+    let selector = json!([{ "language": "rust" }]);
+    let extension = json!({ "value": "pub.ext", "_lower": "pub.ext" });
+    features.register("$registerNavigateTypeSupport", vec![json!(1), json!(true)]);
+    features.register("$registerCompletionsProvider", vec![json!(2), selector.clone(), json!([".", "::"]), json!(true), extension.clone()]);
+    features.register("$registerCodeActionSupport", vec![json!(3), selector.clone(), json!({ "providedKinds": ["quickfix"] }), json!("Fix"), json!("pub.ext"), json!(true)]);
+    features.register("$registerDocumentSemanticTokensProvider", vec![json!(4), selector.clone(), json!({ "tokenTypes": ["type"] }), json!(40)]);
+    features.register("$registerRangeFormattingSupport", vec![json!(5), selector.clone(), extension.clone(), json!("Formatter"), json!(true)]);
+    features.register("$registerOnTypeFormattingSupport", vec![json!(6), selector.clone(), json!(["}"]), extension.clone()]);
+    features.register("$registerInlayHintsProvider", vec![json!(7), selector.clone(), json!(true), json!(70), json!("Hints")]);
+    features.register("$registerCodeLensSupport", vec![json!(8), selector.clone(), json!(80)]);
+    features.register("$registerFoldingRangeProvider", vec![json!(9), selector.clone(), extension.clone(), json!(90)]);
+    features.register("$registerDocumentSymbolProvider", vec![json!(10), selector.clone(), json!("Outline")]);
+    let inline = vec![json!(11), selector.clone(), json!(false), json!("pub.ext"), json!("1.0.0"), json!("group"), json!([]), json!("Inline"), json!(25), json!([])];
+    features.register("$registerInlineCompletionsSupport", inline);
+    let at = |handle| features.registration(handle).unwrap();
+    assert_eq!((at(1).selector.clone(), at(1).supports_resolve), (Value::Null, true));
+    assert_eq!((at(2).selector.clone(), at(2).trigger_characters.clone(), at(2).supports_resolve), (selector.clone(), vec![".".to_owned(), "::".to_owned()], true));
+    assert_eq!((at(3).metadata["providedKinds"][0].clone(), at(3).supports_resolve), (json!("quickfix"), true));
+    assert_eq!((at(4).metadata["tokenTypes"][0].clone(), at(4).event_handle), (json!("type"), Some(40)));
+    assert_eq!((at(5).extension_id.as_str(), at(5).display_name.as_deref(), at(5).supports_ranges), ("pub.ext", Some("Formatter"), true));
+    assert_eq!((at(6).trigger_characters.clone(), at(6).extension_id.as_str()), (vec!["}".to_owned()], "pub.ext"));
+    assert_eq!((at(7).supports_resolve, at(7).event_handle), (true, Some(70)));
+    assert_eq!(at(8).event_handle, Some(80));
+    assert_eq!((at(9).extension_id.as_str(), at(9).event_handle), ("pub.ext", Some(90)));
+    assert_eq!(at(10).display_name.as_deref(), Some("Outline"));
+    assert_eq!((at(11).extension_id.as_str(), at(11).group_id.as_deref(), at(11).debounce_delay_ms), ("pub.ext", Some("group"), Some(25)));
+}

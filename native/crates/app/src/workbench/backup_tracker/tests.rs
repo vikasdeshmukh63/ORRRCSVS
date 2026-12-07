@@ -348,3 +348,42 @@ fn an_interactive_window_backup_opens_an_interactive_window(cx: &mut TestAppCont
     assert_eq!(backups, [("notebook/interactive/interactive".to_owned(), b"BACKUP".to_vec())]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A dirty file whose only editor is in a group other than the active one keeps its backup.
+#[gpui::test]
+fn a_dirty_file_in_another_group_keeps_its_backup(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    cx.executor().advance_clock(BACKUP_DELAY);
+    cx.run_until_parked();
+    assert_eq!(backups_of(&workbench, cx).len(), 1);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/b.txt"), true, window, cx);
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.has_several_groups()));
+    assert_eq!(backups_of(&workbench, cx).len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A quit backs up a dirty file whose only editor is in a group other than the active one.
+#[gpui::test]
+fn quit_backs_up_a_dirty_file_in_another_group(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/b.txt"), true, window, cx);
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.working_copy_restart_blocker()), Some("workingCopy.backupPending"));
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    cx.run_until_parked();
+    assert_eq!(backups_of(&workbench, cx).len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

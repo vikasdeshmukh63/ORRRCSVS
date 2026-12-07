@@ -193,9 +193,7 @@ impl Workbench {
         }
         let dirty: Vec<(Key, u32)> = self
             .editors
-            .editors
-            .iter()
-            .chain(&self.editors.models)
+            .all_editors()
             .filter(|model| model.is_dirty() && !self.untitled_working_copy(model))
             .map(|model| ((model.document().scheme.clone(), model.document().path.clone()), model.text_model().version_id))
             .collect();
@@ -267,14 +265,15 @@ impl Workbench {
 
     /// `saveAllDirtyAutoSaveables`.
     fn save_all_dirty_auto_saveables(&mut self, reason: SaveReason, cx: &mut Context<Self>) {
-        let dirty: Vec<Key> = self
+        let mut dirty: Vec<Key> = self
             .editors
-            .editors
-            .iter()
-            .chain(&self.editors.models)
+            .all_editors()
             .filter(|model| model.is_dirty() && !self.untitled_working_copy(model))
             .map(|model| (model.document().scheme.clone(), model.document().path.clone()))
             .collect();
+        // A file open in two groups is one model: save it once.
+        dirty.sort();
+        dirty.dedup();
         for key in dirty {
             self.auto_save_model(key, reason, cx);
         }

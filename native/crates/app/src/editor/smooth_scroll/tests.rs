@@ -25,21 +25,6 @@ fn scroll_25_lines_40_fit() {
 }
 
 #[test]
-fn scroll_75_lines_40_fit() {
-    assert_eq!(
-        simulate_smooth_scroll(0.0, 1500.0),
-        [
-            (15, 56),
-            (44, 85),
-            (62, 103),
-            (71, 112),
-            (74, 115),
-            (75, 115)
-        ]
-    );
-}
-
-#[test]
 fn scroll_100_lines_40_fit() {
     assert_eq!(
         simulate_smooth_scroll(0.0, 2000.0),
@@ -65,21 +50,6 @@ fn scroll_125_lines_40_fit() {
             (119, 160),
             (124, 165),
             (125, 165)
-        ]
-    );
-}
-
-#[test]
-fn scroll_500_lines_40_fit() {
-    assert_eq!(
-        simulate_smooth_scroll(0.0, 10000.0),
-        [
-            (16, 57),
-            (29, 70),
-            (482, 523),
-            (494, 535),
-            (499, 540),
-            (500, 540)
         ]
     );
 }

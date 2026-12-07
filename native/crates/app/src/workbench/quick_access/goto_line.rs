@@ -4,6 +4,8 @@
 use gpui::{Context, Window};
 
 use super::Accept;
+use crate::editor::Reveal;
+use crate::workbench::model_events::Cursor;
 use crate::editor::cursor::visible_column_from_column;
 use crate::editor::{Position, Scroll, Selection, VerticalReveal, char_column, column_from_visible};
 use crate::quick_input::{Button, Entry, Item};
@@ -112,10 +114,10 @@ impl Workbench {
         let Some(editor) = self.editors.active_mut() else { return };
         editor.set_selections(vec![Selection { anchor: position, head: position }]);
         editor.reveal_range(position, position, VerticalReveal::Center, viewport);
-        self.host.send_selection(editor, "code.jump");
         if let Some(state) = self.quick_access.goto_line.as_mut().filter(|state| state.model_id == editor.model_id) {
             (state.selections, state.scroll) = (editor.selections.clone(), editor.scroll);
         }
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         if !in_background {
             window.focus(&self.editor_focus, cx);
@@ -134,11 +136,12 @@ impl Workbench {
         let Some(state) = self.quick_access.goto_line.take() else { return };
         let viewport = self.editors.viewport;
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.model_id == state.model_id) else { return };
-        if editor.selections != state.selections {
+        let moved = editor.selections != state.selections;
+        if moved {
             editor.set_selections(state.selections);
-            self.host.send_selection(editor, "restoreState");
         }
         editor.set_scroll(state.scroll.top, state.scroll.left, viewport);
+        self.cursor_position_changed(Cursor { moved, source: "restoreState", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
     }
 

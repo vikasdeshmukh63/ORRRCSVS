@@ -19,6 +19,7 @@ use crate::editor::{Indentation, OpenEditor};
 use crate::languages::Languages;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::workbench::editor_options::TAB_FOCUS_MODE;
 
 /// `changeEditorIndentation${targetWindowId}` of the main window, whose `vscodeWindowId` is 1.
 pub const CHANGE_INDENTATION: &str = "changeEditorIndentation1";
@@ -555,7 +556,7 @@ impl Workbench {
     }
 
     fn tab_focus_configured(&self) -> bool {
-        self.setting("editor.tabFocusMode") == json!(true)
+        self.global_editor_option(&TAB_FOCUS_MODE)
     }
 
     /// `TabFocus` as editorStatus.ts `TabFocusMode` drives it: `editor.tabFocusMode` at start and on each change of

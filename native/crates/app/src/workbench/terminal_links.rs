@@ -14,10 +14,13 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::terminal_view::grid;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::marker_decorations::validate;
 use crate::editor::{Selection, VerticalReveal};
 use crate::link_computer::compute_links;
 use crate::terminal::link_parsing::detect_links;
+use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
 
 /// The element id name of a terminal link's hover.
 pub(super) const TERMINAL_LINK_HOVER: &str = "terminal-link";
@@ -190,12 +193,12 @@ impl Workbench {
 
     pub(super) fn terminal_link_modifier(&self, modifiers: Modifiers) -> bool {
         // `editor.multiCursorModifier` alt (the default) makes Cmd the link modifier.
-        if self.setting("editor.multiCursorModifier") == "ctrlCmd" { modifiers.alt } else { modifiers.platform }
+        if self.setting(MULTI_CURSOR_MODIFIER.key) == "ctrlCmd" { modifiers.alt } else { modifiers.platform }
     }
 
     /// `_getLinkHoverString`: "[Follow link](target) (cmd + click)", the click label after the modifier.
     fn terminal_link_hover_text(&self, hovered: &HoveredLink) -> String {
-        let click = if self.setting("editor.multiCursorModifier") == "ctrlCmd" { "option + click" } else { "cmd + click" };
+        let click = if self.setting(MULTI_CURSOR_MODIFIER.key) == "ctrlCmd" { "option + click" } else { "cmd + click" };
         // The hover's markdown only links schemes, so a path links through its file URI. Terminal output is
         // untrusted: characters that could end the link and start another are percent-encoded.
         let (target, label) = match &hovered.link {
@@ -235,7 +238,7 @@ impl Workbench {
         let position = validate(&editor.document().lines, line as usize, column.unwrap_or(1) as usize);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "code.jump");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
     }
 }

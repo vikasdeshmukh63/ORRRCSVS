@@ -160,6 +160,35 @@ mod tests {
         assert!(locked(cx), "without a held key there is no hold mode");
     }
 
+    /// A modifier going up alone is a key up too: it ends the hold mode a single modifier chord started.
+    #[gpui::test]
+    fn a_single_modifier_release_ends_hold_mode(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            let hold = crate::keybindings::Item::new(crate::keybindings::parse_keybinding("shift shift"), super::HOLD, None, None, true);
+            workbench.set_default_keybindings(vec![hold]);
+            workbench.set_user_keybindings(Vec::new());
+            workbench
+        });
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.action_bar_focus("activity", "workbench.view.explorer", cx), cx));
+        cx.run_until_parked();
+        let locked = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.locked_scrolling());
+        let tap = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_modifiers_change(gpui::Modifiers::shift());
+            cx.simulate_modifiers_change(gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        tap(cx);
+        assert!(!locked(cx));
+        tap(cx);
+        assert!(locked(cx), "the second tap locks");
+        tap(cx);
+        assert!(!locked(cx), "the next release unlocks");
+    }
+
     /// `onDidEditorPaneScroll`: while locked, a wheel over one group's editor moves the other group's editor as far
     /// from where it was when the lock was turned on.
     #[gpui::test]

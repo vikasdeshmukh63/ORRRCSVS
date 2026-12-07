@@ -37,7 +37,7 @@ impl Workbench {
             .ordered(REGISTER, &Candidate { uri: &uri, language: &editor.document().language_id })
             .into_iter()
             .filter(|registration| {
-                let mimes = &registration.args[2]["dropMimeTypes"];
+                let mimes = &registration.metadata["dropMimeTypes"];
                 mimes.is_null() || strings(mimes).iter().any(|pattern| items.iter().any(|item| matches_mime(pattern, item[0].as_str().unwrap_or_default())))
             })
             .map(|registration| registration.handle)

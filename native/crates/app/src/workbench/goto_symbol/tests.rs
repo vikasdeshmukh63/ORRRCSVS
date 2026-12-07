@@ -241,6 +241,25 @@ fn show_definition_preview_hover_shows_the_preview_at_the_cursor(cx: &mut TestAp
     workbench.read_with(cx, |workbench, _| assert!(workbench.definition_link_styles(workbench.editors.active().unwrap(), 1, 4).is_empty()));
 }
 
+/// goToCommands.ts `getPreviewValue` reads the target through `textModelResolverService.createModelReference`, the
+/// open model whichever group shows it: a dirty target in another group previews its unsaved text, not the disk's.
+#[gpui::test]
+fn the_definition_preview_of_a_dirty_file_in_another_group_is_its_unsaved_text(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "preview-other-group", "const foo = 1;\n");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "foo" })], window, cx)));
+    run(&workbench, cx, "cursorHome");
+    run(&workbench, cx, "editor.action.showDefinitionPreviewHover");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 5)]), cx);
+    workbench.read_with(cx, |workbench, _| {
+        let shown = workbench.content_hover.shown.as_ref().expect("the hover shows");
+        let super::super::content_hover::PartContent::Markdown(value) = &shown.parts[0].content else { panic!("a markdown part") };
+        assert_eq!(value[0]["value"], "\n```plaintext\nxcon\n```\n");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// contentHoverWidget.ts `handleContentsChanged`: the contents take their rounded `offsetWidth` + 2.
 #[gpui::test]
 fn the_hover_contents_take_their_rounded_width_plus_two(cx: &mut TestAppContext) {

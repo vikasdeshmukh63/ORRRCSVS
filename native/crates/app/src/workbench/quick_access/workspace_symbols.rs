@@ -89,7 +89,7 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(TYPING_SEARCH_DELAY).await;
             let Ok(calls) = workbench.update(cx, |workbench, _| {
-                let providers: Vec<(u64, bool)> = workbench.language_features.all(REGISTER).map(|registration| (registration.handle, registration.args.get(1) == Some(&json!(true)))).collect();
+                let providers: Vec<(u64, bool)> = workbench.language_features.all(REGISTER).map(|registration| (registration.handle, registration.supports_resolve)).collect();
                 providers
                     .into_iter()
                     .map(|(handle, resolve)| (handle, resolve, workbench.host.call_cancellable("ExtHostLanguageFeatures", "$provideWorkspaceSymbols", vec![json!(handle), json!(query)])))

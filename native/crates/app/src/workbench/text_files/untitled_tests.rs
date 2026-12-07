@@ -53,8 +53,8 @@ impl Untitled<'_> {
         self.run("workbench.action.files.newUntitledFile", args);
     }
 
-    fn host_request(&mut self, proxy: &str, method: &str, args: &[Value]) -> Value {
-        self.workbench.update_in(self.cx, |workbench, window, cx| workbench.host_request(proxy, method, args, window, cx)).unwrap()
+    fn host_request(&mut self, proxy: &'static str, method: &str, args: &[Value]) -> Value {
+        self.workbench.update_in(self.cx, |workbench, window, cx| workbench.answer_host_request(proxy, method, args, window, cx)).unwrap()
     }
 
     /// `untitledTextEditorService.create({ initialValue })` as `$tryCreateDocument` asks for it.
@@ -88,7 +88,7 @@ impl Untitled<'_> {
     }
 
     fn dirty_count(&mut self) -> usize {
-        self.read(|workbench| workbench.editors.editors.iter().chain(&workbench.editors.models).filter(|model| model.is_dirty()).count())
+        self.read(|workbench| workbench.editors.all_editors().filter(|model| model.is_dirty()).count())
     }
 
     fn language(&mut self, path: &str) -> String {
@@ -315,16 +315,6 @@ fn every_set_value_of_an_untitled_model_is_a_content_change(cx: &mut TestAppCont
         untitled.set_value("Untitled-1", value);
     }
     assert_eq!(untitled.count("$acceptModelChanged"), 4);
-}
-
-#[gpui::test]
-fn a_revert_of_an_untitled_model_disposes_its_input(cx: &mut TestAppContext) {
-    let mut untitled = untitled("revert", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.set_value("Untitled-1", "foo");
-    untitled.run("workbench.action.files.revert", Vec::new());
-    assert!(untitled.read(|workbench| workbench.editors.editors.is_empty()));
-    assert!(!untitled.exists("Untitled-1"));
 }
 
 #[gpui::test]

@@ -29,8 +29,7 @@ impl Workbench {
         // `saveAll` in fileCommands.ts (Alt+Cmd+S), the next in openEditorsView.ts, `saveFiles` in fileCommands.ts.
         for id in ["saveAll", "workbench.action.files.saveAll", "workbench.action.files.saveFiles"] {
             self.commands.register(id, |workbench, _, _, cx| {
-                let mut saves: Vec<_> = workbench.dirty_editors().into_iter().map(|index| workbench.save_editor(index, cx)).collect();
-                saves.extend(workbench.save_dirty_notebooks(cx));
+                let saves = workbench.save_all_editors(true, cx);
                 when_saved(saves, |_| Value::Null, cx)
             });
         }
@@ -91,8 +90,12 @@ impl Workbench {
         });
         self.commands.register("vscode.open", |workbench, args, window, cx| workbench.execute_command("_workbench.open", args.into_iter().take(1).collect(), window, cx));
         self.commands.register("_workbench.revertAllDirty", |workbench, _, _, cx| {
-            let dirty = workbench.dirty_editors();
-            workbench.revert_and_close_untitled(dirty, cx);
+            for group in workbench.editors.group_ids_mru() {
+                workbench.with_group(group, |workbench| {
+                    let dirty = workbench.dirty_editors();
+                    workbench.revert_and_close_untitled(dirty, cx);
+                });
+            }
             workbench.revert_dirty_notebooks(cx);
             Outcome::done()
         });
@@ -171,16 +174,38 @@ impl Workbench {
         when_saved(saves, Value::Bool, cx)
     }
 
-    /// editorService.ts `saveAll`: the dirty editors, untitled ones only with `include_untitled`.
+    /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
-        let dirty: Vec<usize> = self.dirty_editors().into_iter().filter(|index| include_untitled || self.editors.editors[*index].document().scheme != "untitled").collect();
-        let mut saves: Vec<_> = dirty.into_iter().map(|index| self.save_editor(index, cx)).collect();
+        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
+        let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));
         saves
     }
 
     pub(super) fn dirty_editors(&self) -> Vec<usize> {
         (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].is_dirty()).collect()
+    }
+
+    /// The dirty editors of every group as (group, index in the group), each working copy once: a file open in two
+    /// groups is one model.
+    pub(super) fn dirty_editors_in_groups(&self) -> Vec<(u32, usize)> {
+        let mut seen = Vec::new();
+        let mut dirty = Vec::new();
+        for group in self.editors.group_ids_mru() {
+            for (index, editor) in self.group_editors(group).iter().enumerate().filter(|(_, editor)| editor.is_dirty()) {
+                let key = (editor.document().scheme.clone(), editor.document().path.clone());
+                if !seen.contains(&key) {
+                    seen.push(key);
+                    dirty.push((group, index));
+                }
+            }
+        }
+        dirty
+    }
+
+    /// The editors of `group` in tab order, the active group's included.
+    pub(super) fn group_editors(&self, group: u32) -> &[crate::editor::OpenEditor] {
+        self.editors.group(group).map_or(&self.editors.editors, |group| &group.editors)
     }
 
     /// dirtyFilesIndicator.ts: the explorer's badge counts the dirty working copies, each resource once (a split

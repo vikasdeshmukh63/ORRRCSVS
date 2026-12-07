@@ -46,7 +46,7 @@ impl Workbench {
         .detach();
     }
 
-    fn show_exception_widget(&mut self, path: &str, line: u32, info: Value, cx: &mut Context<Self>) {
+    pub(super) fn show_exception_widget(&mut self, path: &str, line: u32, info: Value, cx: &mut Context<Self>) {
         self.close_exception_widget(cx);
         let viewport = self.editors.viewport;
         let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.document().scheme == "file" && editor.document().path.to_string_lossy() == path) else { return };
@@ -60,7 +60,7 @@ impl Workbench {
 
     pub(super) fn close_exception_widget(&mut self, cx: &mut Context<Self>) {
         let Some(widget) = self.debug_view.exception.take() else { return };
-        if let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.document().uri_string() == widget.model_uri) {
+        if let Some(editor) = self.editors.all_tabs_mut().find(|editor| editor.document().uri_string() == widget.model_uri) {
             editor.remove_view_zone(widget.zone_id);
         }
         cx.notify();

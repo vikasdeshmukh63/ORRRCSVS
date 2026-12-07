@@ -15,6 +15,7 @@ use crate::diff_editor::Side;
 use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
 use crate::workbench::host_requests::uri_parts;
+use crate::workbench::transition::{Transition, next_frame, toggle};
 
 /// quickDiffModel.ts `options.maxComputationTimeMs`.
 const MAX_COMPUTATION_TIME_MS: u64 = 1000;
@@ -111,6 +112,9 @@ pub struct QuickDiffs {
     editor_diff_information: HashMap<String, Value>,
     /// `hiddenQuickDiffProviders`, read from profile storage once.
     hidden: Option<HashSet<String>>,
+    /// The glyph under the pointer, by model id and line index, and the widths growing or shrinking back.
+    hovered_glyph: Option<(u32, usize)>,
+    glyph_widths: std::cell::RefCell<HashMap<(u32, usize), Transition<1>>>,
 }
 
 /// `toLineChanges` of the diff's mappings, for the quick diff `provider`.
@@ -370,7 +374,7 @@ impl Workbench {
 
     /// mainThreadEditors.ts `$getDiffInformation`: a diff editor side's `getLineChanges`, else the primary quick diff's
     /// changes of the editor's file, as `IChange`s.
-    pub(in crate::workbench) fn editor_line_changes(&self, id: &str) -> Result<Value, Value> {
+    pub(crate) fn editor_line_changes(&self, id: &str) -> Result<Value, Value> {
         let Some(editor) = self.visible_code_editors().find(|editor| crate::host_sync::snapshot_id(editor) == id) else {
             // A cell or the Output view: a code editor without a text file's quick diff.
             return match self.host.editor_ids().iter().any(|known| known == id) {
@@ -589,7 +593,12 @@ impl Workbench {
             return None;
         }
         let left = metrics.glyph_margin_width() + metrics.line_numbers_width + 5.;
-        let opacity = if self.setting("scm.diffDecorationsGutterVisibility") == json!("hover") { 0. } else { 1. };
+        // dirtydiffDecorator.css: `.margin:hover` shows the glyphs with the fold controls' 0.5s opacity fade.
+        let opacity = if self.setting("scm.diffDecorationsGutterVisibility") == json!("hover") { self.fold_controls.opacity(std::time::Instant::now()) } else { 1. };
+        let action = self.setting("scm.diffDecorationsGutterAction") != json!("none");
+        let key = (editor.model_id, index);
+        // quickDiffWidget.ts: the hovered glyph's `:before` grows from 0 to 6px wide, `left` from -2px to -6px, 80ms linear.
+        let hover = toggle(&self.quick_diffs.glyph_widths, key, action && self.quick_diffs.hovered_glyph == Some(key), std::time::Duration::from_millis(80), |x| x, !self.is_motion_reduced());
         let width = self.setting("scm.diffDecorationsGutterWidth").as_f64().filter(|width| *width > 0. && *width <= 5.).unwrap_or(3.) as f32;
         let pattern = self.setting("scm.diffDecorationsGutterPattern");
         let gutter_background = self.color("editorGutter.background");
@@ -619,17 +628,25 @@ impl Workbench {
                     };
                     // `.pattern:before` sits 3px right of where a solid glyph's does.
                     let hover_left = if striped { -3. } else { -6. };
-                    let hover_bar = bar(div().absolute().top_0().h_full().left(px(hover_left)).w(px(6.)).overflow_hidden()).opacity(0.).group_hover("quick-diff-glyph", |bar| bar.opacity(1.));
-                    bar(div().absolute().inset_0().overflow_hidden()).child(hover_bar)
+                    let hover_bar = hover.map(|(grown, _)| bar(div().absolute().top_0().h_full().left(px(hover_left + 4. * (1. - grown))).w(px(6. * grown)).overflow_hidden()));
+                    bar(div().absolute().inset_0().overflow_hidden()).children(hover_bar)
                 }
             };
             lane = lane.child(glyph);
         }
-        let lane = lane.id(("quick-diff-glyph", index)).child(self.hover_target(gpui::SharedString::from(format!("quick-diff-glyph-hover-{index}")), crate::workbench::hover::HoverContent::Text(tooltip.into()), crate::workbench::hover::HoverOptions::mouse()));
-        if self.setting("scm.diffDecorationsGutterAction") == json!("none") {
+        let lane = lane.id(("quick-diff-glyph", index)).when(hover.is_some_and(|(_, moving)| moving), |lane| lane.child(next_frame())).child(self.hover_target(gpui::SharedString::from(format!("quick-diff-glyph-hover-{index}")), crate::workbench::hover::HoverContent::Text(tooltip.into()), crate::workbench::hover::HoverOptions::mouse()));
+        if !action {
             return Some(lane);
         }
-        Some(lane.group("quick-diff-glyph").cursor_pointer().on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
+        let hover_listener = cx.listener(move |workbench, hovered: &bool, _, cx| {
+            match *hovered {
+                true => workbench.quick_diffs.hovered_glyph = Some(key),
+                false if workbench.quick_diffs.hovered_glyph == Some(key) => workbench.quick_diffs.hovered_glyph = None,
+                false => return,
+            }
+            cx.notify();
+        });
+        Some(lane.cursor_pointer().on_hover(hover_listener).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
             cx.stop_propagation();
             workbench.quick_diff_glyph_clicked(line, window, cx);
         })))

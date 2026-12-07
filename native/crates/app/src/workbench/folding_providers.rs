@@ -195,7 +195,7 @@ impl Workbench {
         let default_provider = settings.get_value(Some("editor.defaultFoldingRangeProvider"), &overrides).and_then(|value| value.as_str().map(str::to_string));
         drop(settings);
         let providers = self.language_features.ordered("$registerFoldingRangeProvider", &Candidate { uri, language });
-        let selected = providers.into_iter().filter(|registration| default_provider.as_deref().is_none_or(|id| registration.args.get(2).is_some_and(|extension| extension["value"] == id)));
+        let selected = providers.into_iter().filter(|registration| default_provider.as_deref().is_none_or(|id| registration.extension_id == id));
         selected.map(|registration| registration.handle).collect()
     }
 
@@ -205,7 +205,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let registrations = self.language_features.ordered("$registerFoldingRangeProvider", &Candidate { uri: &uri, language: &language });
-        if registrations.iter().any(|registration| registration.args.get(3) == Some(event_handle)) {
+        if registrations.iter().any(|registration| registration.event_handle.is_some_and(|handle| event_handle.as_u64() == Some(handle))) {
             self.trigger_folding_model_changed(cx);
         }
     }

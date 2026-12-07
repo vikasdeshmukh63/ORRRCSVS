@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, InteractiveText, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, InteractiveText, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString,
     Size, Stateful, StyledText, Task, TextRun, Window, div, point, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::opener::{OpenOptions, Target};
+use super::transition::ease_out;
 use crate::commands::Outcome;
 use crate::main_thread_progress::ProgressTask;
 use crate::menus::MenuAction;
@@ -494,12 +495,13 @@ impl Workbench {
         }
         let keys: Vec<u64> = self.notifications.toasts.iter().take(MAX_TOASTS).map(|toast| toast.key).collect();
         let last = keys.len() - 1;
+        let animate = !self.is_motion_reduced();
         let toasts = keys.into_iter().enumerate().filter_map(|(index, key)| {
             let item = self.notifications.model.item(key)?.clone();
+            let height = self.notification_height(&item, window) + 2.;
             let toast = self.notification_row(&item, false, false, window, cx);
             let hovered_key = key;
-            Some(
-                div()
+            let element = div()
                     .id(("notification-toast", key))
                     .mx(px(4.))
                     .mt(px(4.))
@@ -521,8 +523,21 @@ impl Workbench {
                         }
                         cx.notify();
                     }))
-                    .child(toast),
-            )
+                    .child(toast);
+            if !animate {
+                return Some(element.into_any_element());
+            }
+            // notificationsToasts.css `.notification-fade-in`: 300ms ease-out from transparent and one toast height
+            // lower, or one toast width to the right at the top right.
+            let slide_right = position == Position::TopRight;
+            let animation = Animation::new(Duration::from_millis(300)).with_easing(ease_out);
+            Some(element.with_animation(("notification-toast-in", key), animation, move |toast, delta| {
+                let toast = toast.opacity(delta);
+                match slide_right {
+                    true => toast.left(px((WIDTH + 2.) * (1. - delta))),
+                    false => toast.top(px(height * (1. - delta))),
+                }
+            }).into_any_element())
         }).collect::<Vec<_>>();
         let container = div().id("notification-toasts").debug_selector(|| "notification-toasts".into()).role(gpui::Role::List).aria_label("Notification Toast").flex().flex_col().occlude().track_focus(&self.notifications.focus).children(toasts);
         Some(place(container, position, TOASTS_OFFSET, self.is_status_bar_visible()).into_any_element())

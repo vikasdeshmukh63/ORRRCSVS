@@ -1722,42 +1722,13 @@ impl Workbench {
     /// `core-settings.json` was dumped on macOS (`Menlo, Monaco, …`); taking only the first name made
     /// Windows resolve Menlo → Segoe UI and look letter-spaced.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
-        let mut candidates = Vec::new();
-        let mut push_stack = |value: &Value| {
-            let Some(stack) = value.as_str() else { return };
-            for part in stack.split(',') {
-                let name = part.trim().trim_matches(['\'', '"']);
-                if name.is_empty() {
-                    continue;
-                }
-                match name.to_ascii_lowercase().as_str() {
-                    "monospace" | "serif" | "sans-serif" | "cursive" | "fantasy" | "system-ui" => continue,
-                    _ => candidates.push(name.to_owned()),
-                }
-            }
+        // The list's first installed family, `monospace` (appended by `getFont`) the port's editor font.
+        let family = match self.setting("terminal.integrated.fontFamily") {
+            Value::String(family) if !family.is_empty() => family,
+            _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
         };
-        push_stack(&self.setting("terminal.integrated.fontFamily"));
-        push_stack(&self.setting("editor.fontFamily"));
-        // Prefer Consolas over Cascadia Mono: Cascadia's design metrics diverge more from hinted advances
-        // on some Windows DPI settings, which inflated cell width before layout_width was used to measure.
-        #[cfg(target_os = "windows")]
-        candidates.extend(["Consolas".into(), "Cascadia Mono".into(), "Courier New".into()]);
-        #[cfg(target_os = "macos")]
-        candidates.extend(["Menlo".into(), "Monaco".into(), "Courier New".into()]);
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        candidates.extend(["Droid Sans Mono".into(), "DejaVu Sans Mono".into(), "Courier New".into()]);
-        let available: std::collections::HashSet<String> = window.text_system().all_font_names().into_iter().map(|name| name.to_ascii_lowercase()).collect();
-        let family = candidates.into_iter().find(|name| available.contains(&name.to_ascii_lowercase())).unwrap_or_else(|| {
-            #[cfg(target_os = "windows")]
-            { "Consolas".into() }
-            #[cfg(target_os = "macos")]
-            { "Menlo".into() }
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            { "Droid Sans Mono".into() }
-        });
-        // terminalConfiguration.ts `defaultTerminalFontSize`: 12 on macOS, 14 elsewhere.
-        let default_font_size = if cfg!(target_os = "macos") { 12. } else { 14. };
-        let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(default_font_size) as f32;
+        let family = super::editor_view::font_info::resolve_family(&family, window);
+        let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
         let weight = |key: &str, fallback: FontWeight| match self.setting(key) {
@@ -1768,7 +1739,7 @@ impl Workbench {
             _ => fallback,
         };
         let (normal, bold) = (weight("terminal.integrated.fontWeight", FontWeight::NORMAL), weight("terminal.integrated.fontWeightBold", FontWeight::BOLD));
-        let family = SharedString::from(family);
+        let family = SharedString::new_static(family);
         let current = self.terminal_view.metrics.as_ref();
         let stale = current.is_none_or(|metrics| metrics.family != family || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
         if stale {

@@ -429,15 +429,13 @@ pub fn fuzzy_contains(target: &str, query: &str) -> bool {
     if target.is_empty() || query.is_empty() {
         return false;
     }
-    let target = target.to_lowercase();
-    let mut rest = target.as_str();
-    for char in query.to_lowercase().chars() {
-        match rest.find(char) {
-            Some(index) => rest = &rest[index + char.len_utf8()..],
-            None => return false,
-        }
+    // Without a lowercase copy of each path: Quick Open runs this over every workspace file per keystroke.
+    if target.is_ascii() && query.is_ascii() {
+        let mut target = target.bytes();
+        return query.bytes().all(|byte| target.any(|candidate| candidate.eq_ignore_ascii_case(&byte)));
     }
-    true
+    let mut target = target.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).all(|char| target.any(|candidate| candidate == char))
 }
 
 fn strings_equal(a: &str, b: &str, ignore_case: bool) -> bool {

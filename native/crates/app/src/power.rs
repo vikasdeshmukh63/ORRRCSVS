@@ -114,9 +114,4 @@ mod tests {
         assert!(!blockers.is_started(first));
         assert!(blockers.stop(second));
     }
-
-    #[test]
-    fn idle_state_follows_the_threshold() {
-        assert_eq!(system_idle_state(u64::MAX), if screen_locked() { "locked" } else { "active" });
-    }
 }

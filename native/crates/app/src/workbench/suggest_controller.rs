@@ -14,6 +14,8 @@ use super::host_requests::{range, uri_parts};
 use super::snippet_completions::SNIPPET_PROVIDER;
 use super::tab_completion::TAB_COMPLETION_PROVIDER;
 use super::snippet_controller::{SNIPPET_CHOICE_PROVIDER, SnippetInsert};
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::{EditReason, OpenEditor, Position, Selection, pattern_words, utf16_column, word_definition};
 use crate::filters::FuzzyScoreOptions;
@@ -196,7 +198,7 @@ impl Workbench {
         if composing {
             return;
         }
-        if !selection.is_empty() || source != "keyboard" {
+        if !selection.is_empty() || !matches!(source, "keyboard" | "deleteLeft") {
             self.cancel_suggest(false, cx);
             return;
         }
@@ -336,7 +338,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        let supports: Vec<u64> = self.language_features.ordered("$registerCompletionsProvider", &candidate).into_iter().filter(|registration| registration.args.get(2).and_then(Value::as_array).is_some_and(|chars| chars.contains(&json!(last)))).map(|registration| registration.handle).collect();
+        let supports: Vec<u64> = self.language_features.ordered("$registerCompletionsProvider", &candidate).into_iter().filter(|registration| registration.trigger_characters.contains(&last)).map(|registration| registration.handle).collect();
         if supports.is_empty() {
             return;
         }
@@ -439,7 +441,7 @@ impl Workbench {
                 if !options.provider_filter.is_empty() && !options.provider_filter.contains(&handle) {
                     continue;
                 }
-                let supports_resolve = registration.args.get(3) == Some(&Value::Bool(true));
+                let supports_resolve = registration.supports_resolve;
                 if handle == WORD_BASED_PROVIDER {
                     let result = self.word_based_completions(editor, editor.selection().head);
                     calls.push(Call::Ready(ProviderAnswer { provider: handle, supports_resolve, result }));
@@ -712,7 +714,7 @@ impl Workbench {
         let current: Option<String> = word.clone().map(|word| text.chars().skip(word.start).take(word.len()).collect());
         let mut models = vec![editor];
         if mode != "currentDocument" {
-            for other in self.editors.editors.iter().chain(&self.editors.models) {
+            for other in self.editors.all_editors() {
                 if other.model_id != editor.model_id && !models.iter().any(|model| model.model_id == other.model_id) && (mode == "allDocuments" || other.document().language_id == editor.document().language_id) {
                     models.push(other);
                 }
@@ -805,7 +807,7 @@ impl Workbench {
             .collect();
         let model_id = editor.model_id;
         if change.is_some() {
-            self.editor_edited(change, true, "suggest", cx);
+            self.model_content_changed(change, Cursor { moved: true, source: "suggest", reveal: Reveal::All }, cx);
         }
         self.cancel_suggest(false, cx);
         let snippets: Vec<(Position, Position, &str, bool)> = ranges.into_iter().map(|(start, end)| (start, end, template.as_str(), keep_whitespace)).collect();
@@ -863,7 +865,7 @@ impl Workbench {
                 if did_type || undo_stop_after {
                     editor.push_undo_stop();
                 }
-                workbench.editor_edited(change, true, "suggest", cx);
+                workbench.model_content_changed(change, Cursor { moved: true, source: "suggest", reveal: Reveal::All }, cx);
             });
         })
         .detach();
@@ -894,7 +896,7 @@ impl Workbench {
         for group in self.language_features.ordered_groups("$registerCompletionsProvider", &candidate) {
             let mut calls = Vec::new();
             for registration in group {
-                let supports_resolve = registration.args.get(3) == Some(&Value::Bool(true));
+                let supports_resolve = registration.supports_resolve;
                 if registration.handle == WORD_BASED_PROVIDER {
                     let (sender, receiver) = oneshot::channel();
                     let _ = sender.send(Ok(self.word_based_completions(editor, model_position)));

@@ -65,6 +65,7 @@ mod dialogs;
 mod lifecycle;
 mod editor_commands;
 mod editor_menus;
+mod editor_options;
 mod side_by_side_editor;
 mod editor_type_picker;
 mod breadcrumbs;
@@ -128,6 +129,7 @@ mod keybindings_editor_view;
 mod keyboard;
 mod markdown_document;
 mod markdown_view;
+mod text_selection;
 mod empty_view;
 mod layout;
 mod list_scroll;
@@ -148,6 +150,7 @@ pub mod menubar;
 mod middle_scroll;
 mod drag_scrolling;
 mod minimap_view;
+mod model_events;
 pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
@@ -206,6 +209,7 @@ mod search_view;
 mod scroll_locking;
 mod settings_editor_view;
 mod status_entries;
+mod transition;
 mod parameter_hints;
 mod action_widget;
 mod commenting_ranges;
@@ -358,6 +362,8 @@ pub struct Workbench {
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
+    /// The update tooltip's logo, decoded once per `window.appIcon` look and appearance.
+    pub app_logo: Arc<gpui::Image>,
     /// `--wait` of command lines that opened files here, until their editors close.
     wait_files: Vec<command_line::WaitFiles>,
     /// When the window finished restoring (`LifecyclePhase.Restored`).
@@ -376,6 +382,8 @@ pub struct Workbench {
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
     pub extension_host_starts: u32,
+    /// How `open_window` runs this window's hosts; `None` in a workbench a test builds, whose restart starts no host.
+    pub(crate) host_launch: Option<crate::extension_host_start::HostLaunch>,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
     pub proposed_api: exthost::proposed_api::ProposedApi,
     proxy_auth: proxy_auth::ProxyAuth,
@@ -431,7 +439,7 @@ pub struct Workbench {
     marker_navigation: marker_navigation::MarkerNavigation,
     goto_symbol: goto_symbol::GotoSymbol,
     definition_link: goto_definition_link::DefinitionLink,
-    markdown_selection: markdown_view::MarkdownSelection,
+    text_selection: text_selection::TextSelection,
     document_highlights: document_highlights::DocumentHighlights,
     document_symbols: document_symbols::DocumentSymbols,
     references_peek: references_peek::ReferencesPeek,
@@ -555,6 +563,8 @@ pub struct Workbench {
     pub(crate) status_entries: Vec<crate::main_thread_status_bar::StatusEntry>,
     /// The status bar's entries as last drawn, hidden ones included, for its context menu (statusbarModel.ts `entries`).
     drawn_status_entries: std::cell::RefCell<Vec<status_entries::DrawnStatusEntry>>,
+    /// statusbarpart.css `transition: background-color 0.15s ease-out`, as debugging starts and stops.
+    status_bar_background: std::cell::Cell<Option<transition::Transition<4>>>,
     /// Each window's drawn entries, ids and bounds in the bar's order, for statusbarModel.ts `focusNextEntry`.
     status_entry_bounds: Rc<std::cell::RefCell<Vec<(gpui::WindowId, String, gpui::Bounds<gpui::Pixels>)>>>,
     /// statusbarModel.ts `getFocusedEntry`: per window, as each window has its own status bar part.
@@ -565,12 +575,14 @@ pub struct Workbench {
     installed_menubar: Option<menubar::Menubar>,
     /// menubarControl.ts `menuUpdater`, pending.
     menubar_update: Option<Task<()>>,
+    /// `BoundModelReferenceCollection`'s timeout: the next host reference to expire, and the task that releases it.
+    host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
-    profile_storage: Arc<Mutex<Storage>>,
+    pub(crate) profile_storage: Arc<Mutex<Storage>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
     application_storage: Arc<Mutex<Storage>>,
     /// StorageScope.WORKSPACE of the opened folder, shared with the extension host's MainThreadStorage.
-    workspace_storage: Arc<Mutex<Storage>>,
+    pub(crate) workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
@@ -724,7 +736,7 @@ impl Render for Workbench {
             .bg(self.shell_background(window.is_window_active()))
             .text_color(self.color("foreground"))
             .text_size(px(13.))
-            .capture_key_up(cx.listener(|workbench, _: &gpui::KeyUpEvent, _, cx| workbench.reset_keybinding_hold_mode(cx)))
+            .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, _, cx| workbench.key_up(event, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
             .child(grid)
             .children(self.debug_toolbar(window, cx))
@@ -785,6 +797,7 @@ impl Workbench {
             gallery_url: exthost::gallery::SERVICE_URL.into(),
             host_colors: themes::host_color_scheme(cx),
             app_icon: None,
+            app_logo: themes::logo_image("default", false),
             wait_files: Vec::new(),
             restored_at: None,
             unattended_restart_logged: String::new(),
@@ -794,6 +807,7 @@ impl Workbench {
             development: None,
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
+            host_launch: None,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),
@@ -840,7 +854,7 @@ impl Workbench {
             marker_navigation: Default::default(),
             goto_symbol: Default::default(),
             definition_link: Default::default(),
-            markdown_selection: Default::default(),
+            text_selection: Default::default(),
             document_highlights: Default::default(),
             document_symbols: Default::default(),
             references_peek: references_peek::ReferencesPeek::new(cx),
@@ -936,12 +950,14 @@ impl Workbench {
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
             drawn_status_entries: Default::default(),
+            status_bar_background: Default::default(),
             status_entry_bounds: Default::default(),
             status_entry_focus: HashMap::new(),
             action_bars: Default::default(),
             hovers: hover::Hovers::default(),
             installed_menubar: None,
             menubar_update: None,
+            host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1068,7 +1084,7 @@ impl Workbench {
         workbench.register_color_detector();
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
-        workbench.register_language_detection(cx);
+        workbench.register_language_detection();
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();
@@ -2165,6 +2181,9 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        let duration = std::time::Duration::from_millis(150);
+        let (background, moving) = transition::follow(&self.status_bar_background, transition::rgba_values(background), duration, transition::ease_out, !self.is_motion_reduced());
+        let background = transition::values_rgba(background);
         self.drawn_status_entries.borrow_mut().clear();
         let window_id = window.window_handle().window_id();
         self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
@@ -2212,6 +2231,7 @@ impl Workbench {
             })
             .child(self.status_bar_side(left).h(px(height - 4.)))
             .child(self.status_bar_side(right).h(px(height - 4.)))
+            .when(moving, |bar| bar.child(transition::next_frame()))
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).

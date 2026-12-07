@@ -8,6 +8,8 @@ use gpui::{ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElem
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
@@ -564,7 +566,7 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("checked above");
         editor.set_selections(vec![crate::editor::Selection { anchor: position, head: position }]);
         editor.reveal_range(position, position, crate::editor::VerticalReveal::Center, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         cx.notify();
     }

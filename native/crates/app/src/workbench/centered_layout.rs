@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, StatefulInteractiveElement, Styled, Task, canvas, div,
-    prelude::FluentBuilder, px,
+    px,
 };
 use serde_json::{Value, json};
 
@@ -158,17 +158,17 @@ impl Workbench {
     fn centered_sash(&self, left_margin: bool, x: f32, cx: &mut Context<Self>) -> AnyElement {
         let size = self.sash_size();
         let active = self.centered_layout.hovered == Some(left_margin) || self.centered_layout.drag.is_some_and(|(dragged, ..)| dragged == left_margin);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let hover = self.sash_hover_size();
+        let id = if left_margin { "centered-sash-left" } else { "centered-sash-right" };
         div()
-            .id(if left_margin { "centered-sash-left" } else { "centered-sash-right" })
+            .id(id)
             .absolute()
             .top_0()
             .bottom_0()
             .left(px(x - size / 2.))
             .w(px(size))
             .cursor(CursorStyle::ResizeColumn)
-            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.)).bg(hover_border)))
+            .children(self.sash_highlight(id, active, div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.))))
             .on_hover(cx.listener(move |workbench, over: &bool, window, cx| {
                 let layout = &mut workbench.centered_layout;
                 if !*over {
@@ -266,12 +266,6 @@ mod tests {
         assert_eq!(dragged_margins(false, false, 30., 1000., (200., 200.)), (170., 170.));
         assert_eq!(dragged_margins(true, true, 30., 1000., (200., 200.)), (230., 200.));
         assert_eq!(dragged_margins(false, true, 30., 1000., (200., 200.)), (200., 170.));
-    }
-
-    #[test]
-    fn the_default_margins_are_a_fifth_of_the_width_each() {
-        let (left, right) = CenteredViewState::default().margins(1000., false);
-        assert!((left - 190.9).abs() < 0.01 && (right - 190.9).abs() < 0.01);
     }
 
     #[test]

@@ -6,6 +6,8 @@ use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::workbench::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -253,7 +255,7 @@ fn on_type_preserves_pending_edits_after_changes_below_the_trigger_line(cx: &mut
     workbench.update(cx, |workbench, cx| {
         let editor = workbench.editors.active_mut().unwrap();
         let change = editor.execute_edits(vec![(at(1, 0), at(1, 4), "changed".into(), false)], None, EditReason::Unknown("test")).unwrap();
-        workbench.editor_edited(Some(change), false, "api", cx);
+        workbench.model_content_changed(Some(change), Cursor { moved: false, source: "api", reveal: Reveal::All }, cx);
     });
     assert_eq!(complete_on_type(&workbench, &receiver, cx), "const x = 1;\nchanged");
     std::fs::remove_dir_all(dir).unwrap();

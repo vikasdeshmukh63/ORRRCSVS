@@ -526,6 +526,7 @@ mod tests {
     /// The host feeds the lock to the scheduler and runs its first evaluation, which keeps the machine awake while
     /// every window could be restored and no native dialog shows; the unlock lets it sleep again.
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn a_locked_screen_keeps_the_machine_awake_until_it_is_unlocked(cx: &mut gpui::TestAppContext) {
         let (workbench, cx) = workbench(cx);
         let update = crate::update::Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };

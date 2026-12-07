@@ -74,3 +74,14 @@ fn the_type_hierarchy_api_commands_use_the_prepared_session(cx: &mut TestAppCont
     let Outcome::Pending(mut supertypes) = supertypes else { panic!("pending") };
     assert_eq!(supertypes.try_recv().unwrap().unwrap().unwrap()[0]["name"], "A");
 }
+
+/// callHierarchy.ts `_executePrepareCallHierarchy` takes the model from `modelService.getModel(resource)`, whichever
+/// group shows it: a file only in another group prepares (no provider, no roots) instead of failing.
+#[gpui::test]
+fn prepare_call_hierarchy_finds_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx, "hierarchy-other-group", "main\n");
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let prepared = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executePrepareCallHierarchy", vec![uri, json!({ "lineNumber": 1, "column": 1 })], window, cx));
+    assert!(matches!(prepared, Outcome::Ready(Ok(ref roots)) if *roots == json!([])));
+}

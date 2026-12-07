@@ -89,7 +89,7 @@ fn normalize_color(color: &str) -> Option<String> {
 /// of the whole document.
 #[derive(Default)]
 pub struct Tokenization {
-    grammar: Option<Grammar>,
+    grammar: Option<Rc<Grammar>>,
     /// Filled while drawing, so behind a RefCell.
     lines: RefCell<TokenStore>,
     /// Dropped whenever a line's tokens change (bracketPairsTree.ts `handleDidChangeTokens`).
@@ -137,7 +137,7 @@ impl TokenStore {
 }
 
 impl Tokenization {
-    pub fn new(grammar: Option<Grammar>) -> Self {
+    pub fn new(grammar: Option<Rc<Grammar>>) -> Self {
         Tokenization { grammar, lines: RefCell::default(), brackets: RefCell::default(), background_scheduled: Cell::new(false) }
     }
 
@@ -781,6 +781,18 @@ mod tests {
         assert_eq!(tokens.lines.borrow().tokens.len(), 4);
         assert!(tokens.line_tokens(&lines, 2).iter().all(|(_, token_type, _)| *token_type == textmate::StandardTokenType::Comment));
         Tokenization::new(None).force_retokenize(&lines);
+    }
+
+    // Issue 116: each document compiled its own grammar (3.3 MB for TypeScript) and each token held its own scopes.
+    #[test]
+    fn documents_share_the_grammar_and_tokens_share_their_scopes() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let grammar = languages.grammars.grammar("typescript").unwrap();
+        assert!(Rc::ptr_eq(&grammar, &languages.grammars.grammar("typescript").unwrap()));
+        let (first, state) = grammar.tokenize_line("let a = 1;", None).unwrap();
+        let (second, _) = grammar.tokenize_line("let b = 2;", Some(&state)).unwrap();
+        assert!(Rc::ptr_eq(&first[0].scopes, &second[0].scopes), "{:?}", first[0].scopes.names());
     }
 
     /// An edit that leaves a line's end state as it was retokenizes that line only; one that changes it carries on

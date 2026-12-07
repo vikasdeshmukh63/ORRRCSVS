@@ -348,7 +348,7 @@ impl Workbench {
 
     /// `applyEditAndShowIfNeeded` after the resolve: `createCombinedWorkspaceEdit` through the bulk edit service.
     fn apply_paste_edit(&mut self, edit: PasteEdit, ranges: &[(Position, Position)], cx: &mut Context<Self>) {
-        let supports_resolve = edit.handle.and_then(|handle| self.language_features.registration(handle)).is_some_and(|registration| registration.args[2]["supportsResolve"] == true);
+        let supports_resolve = edit.handle.and_then(|handle| self.language_features.registration(handle)).is_some_and(|registration| registration.metadata["supportsResolve"] == true);
         let resolve = (supports_resolve && !edit.cache_id.is_null()).then(|| self.host.call_cancellable("ExtHostLanguageFeatures", "$resolvePasteEdit", vec![json!(edit.handle), edit.cache_id.clone()]));
         let Some(resolve) = resolve else {
             return self.apply_resolved_paste_edit(&edit, ranges, cx);
@@ -442,7 +442,7 @@ impl Workbench {
     }
 
     /// `DataTransferFileCache.resolveFileData`: the path of item `data_id` of the transfer of request `request_id`.
-    pub(super) fn transfer_file_path(&self, request_id: u64, data_id: &str) -> Result<Value, Value> {
+    pub(crate) fn transfer_file_path(&self, request_id: u64, data_id: &str) -> Result<Value, Value> {
         let Some((_, files)) = self.paste_edits.transfer_files.as_ref().filter(|(requests, _)| (request_id as usize) < *requests) else {
             return Err(serialized_error("No data transfer found"));
         };
@@ -467,7 +467,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
         let providers = self.language_features.ordered(REGISTER, &candidate);
-        providers.iter().filter(|registration| registration.args[2]["supportsPaste"] == true || registration.args[2]["supportsCopy"] == true).map(|registration| (registration.handle, registration.args[2].clone())).collect()
+        providers.iter().filter(|registration| registration.metadata["supportsPaste"] == true || registration.metadata["supportsCopy"] == true).map(|registration| (registration.handle, registration.metadata.clone())).collect()
     }
 
     /// `mergeInDataFromCopy`: the copy's prepared data when the clipboard carries its handle, of the providers whose

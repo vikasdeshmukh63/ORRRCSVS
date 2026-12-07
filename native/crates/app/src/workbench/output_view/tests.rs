@@ -134,6 +134,29 @@ fn open_output_in_editor_shows_the_channel_in_an_editor_group(cx: &mut TestAppCo
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// outputView.ts `getConfigurationOverrides`: the Output view wraps with `editor.wordWrap` off, and `[Log]`'s
+/// `editor.wordWrap` overrides that.
+#[gpui::test]
+fn the_output_view_wraps_unless_log_settings_say_otherwise(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx);
+    let file = dir.join("1-hello.log");
+    std::fs::write(&file, "x ".repeat(400)).unwrap();
+    let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
+    request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, false]));
+    let wraps = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(crate::editor::PANEL_GROUP, window, cx));
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        workbench.read_with(cx, |workbench, _| workbench.output_editor().unwrap().wraps())
+    };
+    assert!(wraps(cx));
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("[Log]", json!({ "editor.wordWrap": "off" })));
+    assert!(!wraps(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// mainThreadOutputService.ts `_showChannelQuietly`: a hidden Output view with `workbench.view.showQuietly` stays
 /// hidden and a status bar entry offers the channel.
 #[gpui::test]

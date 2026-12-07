@@ -16,6 +16,7 @@ use crate::main_thread_quick_open::Owner;
 use crate::markdown::{MarkdownString, parse, plain_text};
 use crate::notifications::{Action, Severity};
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::workbench::editor_options::{ACCESSIBILITY_PAGE_SIZE, STICKY_SCROLL_ENABLED};
 
 /// accessibleView.ts `DIMENSIONS`.
 const MAX_WIDTH: f32 = 900.;
@@ -375,7 +376,7 @@ impl Workbench {
             "Accept suggestion<keybinding:acceptSelectedSuggestion> to accept the currently selected suggestion.",
             "Toggle focus between the suggest widget and the editor<keybinding:focusSuggestion> and toggle details focus with<keybinding:toggleSuggestionFocus> to learn more about the suggestion.",
         ]);
-        if self.setting("editor.stickyScroll.enabled") == json!(true) {
+        if self.active_editor_option(&STICKY_SCROLL_ENABLED) {
             content.push("Focus Sticky Scroll<keybinding:editor.action.focusStickyDebugConsole> to focus the currently nested scopes.");
         }
         content.push(match self.tab_focus_mode() {
@@ -963,7 +964,7 @@ impl Workbench {
             }
             text = text.child(row);
         }
-        let page = window.is_a11y_active().then(|| super::accessibility::screen_reader_page(&shown.lines, shown.selection.anchor, shown.selection.head, self.setting("editor.accessibilityPageSize").as_u64().unwrap_or(500).max(1) as usize));
+        let page = window.is_a11y_active().then(|| super::accessibility::screen_reader_page(&shown.lines, shown.selection.anchor, shown.selection.head, self.global_editor_option(&ACCESSIBILITY_PAGE_SIZE)));
         let body = div()
             .id("accessible-view-editor")
             .track_focus(&self.accessibility.view.focus)

@@ -613,7 +613,7 @@ impl Workbench {
     pub(super) fn files_associations_changed(&mut self, cx: &mut Context<Self>) {
         let associations = self.settings.lock().unwrap().get_value(Some("files.associations"), &Overrides::default()).unwrap_or_default();
         let mut changed = Vec::new();
-        for model in self.editors.editors.iter().chain(&self.editors.models).filter(|model| on_disk(&model.document().scheme)) {
+        for model in self.editors.all_editors().filter(|model| on_disk(&model.document().scheme)) {
             let document = &model.document();
             if self.text_files.preferred_languages.contains(&(document.scheme.clone(), document.path.clone())) {
                 continue;
@@ -712,10 +712,7 @@ impl Workbench {
             model.mark_saved();
         }
         let Some(change) = change.or(eol_change) else { return false };
-        if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
-            self.find_editor_edited(Some(&change));
-        }
-        self.send_model_edit(scheme, path, &change, cx);
+        self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
         true
     }
 
@@ -723,7 +720,7 @@ impl Workbench {
     /// outside them, and the stats of models that are gone.
     pub(super) fn text_files_editors_changed(&mut self) {
         self.host.untitled_names_from_content = self.untitled_names_from_content();
-        let models: HashSet<(String, PathBuf)> = self.editors.editors.iter().chain(&self.editors.models).map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
+        let models: HashSet<(String, PathBuf)> = self.editors.all_editors().map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
         self.text_files.stats.retain(|key, _| models.contains(key));
         self.text_files.orphaned.retain(|path| models.iter().any(|(scheme, open)| on_disk(scheme) && open == path));
         self.text_files.preferred_languages.retain(|key| models.contains(key));

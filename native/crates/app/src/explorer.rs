@@ -1,6 +1,7 @@
 //! The Explorer's file tree: which folders are expanded, and the visible rows read from disk in the
 //! order the reference explorer sorts them (explorerViewer.ts `FileSorter` with the `explorer.sortOrder` settings).
 
+mod files_filter;
 mod nesting;
 
 use std::cell::RefCell;
@@ -16,6 +17,7 @@ use config::workspace::Workspace;
 use serde_json::{Value, json};
 
 use crate::editor::uri_string;
+use files_filter::{FilesFilter, FilterKey};
 use nesting::FileNestingTrie;
 use icu_collator::options::{CollatorOptions, Strength};
 use icu_collator::preferences::CollationNumericOrdering;
@@ -59,6 +61,7 @@ struct EntriesKey {
     mtime: SystemTime,
     sorter: FileSorter,
     nesting: [Value; 2],
+    filter: FilterKey,
 }
 
 struct Filter {
@@ -622,22 +625,26 @@ impl FileTree {
             SystemTime::now().duration_since(*mtime).is_ok_and(|age| age >= racy)
         });
         let cacheable = sorter.order != "modified" && self.new_item.as_ref().is_none_or(|item| item.parent != folder);
-        let Some(mtime) = settled.filter(|_| cacheable) else { return self.read_entries(folder, sorter) };
+        let filter = self.filter_key(folder);
+        let Some(mtime) = settled.filter(|_| cacheable) else { return self.read_entries(folder, sorter, &filter) };
         let nesting = ["explorer.fileNesting.enabled", "explorer.fileNesting.patterns"].map(|key| self.nesting_setting(folder, key));
-        let key = EntriesKey { mtime, sorter, nesting };
+        let key = EntriesKey { mtime, sorter, nesting, filter };
         if let Some((cached, entries)) = self.entries_cache.borrow().get(folder)
             && *cached == key
         {
             return entries.clone();
         }
-        let entries = self.read_entries(folder, key.sorter.clone());
+        let entries = self.read_entries(folder, key.sorter.clone(), &key.filter);
         self.entries_cache.borrow_mut().insert(folder.to_path_buf(), (key, entries.clone()));
         entries
     }
 
-    fn read_entries(&self, folder: &Path, sorter: FileSorter) -> Vec<Entry> {
+    fn read_entries(&self, folder: &Path, sorter: FileSorter, filter: &FilterKey) -> Vec<Entry> {
         let children = read_children(folder);
-        let visible = |name: &str| !EXCLUDED_NAMES.contains(&name);
+        let filter = FilesFilter::new(filter);
+        let folder_excluded = filter.is_folder_excluded(folder);
+        let has_sibling = |name: &str| children.iter().any(|child| child.name == name);
+        let visible = |child: &Child| filter.is_visible(&child.path, child.is_dir, folder_excluded, &has_sibling);
         // `files.exclude` filters the tree after nesting, so an excluded file still nests the files under it.
         let nests = self.nester(folder).map(|nester| {
             let files: Vec<String> = children.iter().filter(|child| !child.is_dir).map(|child| child.name.to_lowercase()).collect();
@@ -654,7 +661,7 @@ impl FileTree {
         };
         let mut entries = Vec::new();
         for child in &children {
-            if !visible(&child.name) {
+            if !visible(child) {
                 continue;
             }
             let mut nested = Vec::new();
@@ -662,7 +669,7 @@ impl FileTree {
                 && !child.is_dir
             {
                 let Some(nested_names) = nests.get(&child.name.to_lowercase()) else { continue };
-                nested = children.iter().filter(|other| !other.is_dir && visible(&other.name) && nested_names.contains(&other.name.to_lowercase())).cloned().collect();
+                nested = children.iter().filter(|other| !other.is_dir && visible(other) && nested_names.contains(&other.name.to_lowercase())).cloned().collect();
                 nested.sort_by(|a, b| sorter.compare(a, false, b, false));
             }
             entries.push(Entry { child: child.clone(), nested, is_new: false });
@@ -673,6 +680,13 @@ impl FileTree {
         }
         entries.sort_by(|a, b| sorter.compare(&a.child, !a.nested.is_empty(), &b.child, !b.nested.is_empty()));
         entries
+    }
+
+    /// `files.exclude` and `explorer.excludeGitIgnore` of the folder's workspace root (`FilesFilter.updateConfiguration`).
+    fn filter_key(&self, folder: &Path) -> FilterKey {
+        let root = self.workspace.folders.iter().map(|root| &root.path).filter(|root| folder.starts_with(root)).max_by_key(|root| root.as_os_str().len()).expect("an Explorer folder is under a root");
+        let setting = |key| self.nesting_setting(root, key);
+        FilterKey::new(root, folder, setting("files.exclude"), setting("explorer.excludeGitIgnore") == json!(true))
     }
 
     fn file_sorter(&self) -> FileSorter {
@@ -1120,6 +1134,40 @@ mod tests {
         settings.lock().unwrap().update_value_derived("explorer.fileNesting.expand", Some(&json!(false))).unwrap();
         tree.set_expanded(&root.join("a.ts"), true);
         assert_eq!(names(&tree).len(), 6, "package.json starts collapsed, a.ts is expanded again");
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(user).unwrap();
+    }
+
+    /// explorerFilesFilter.test.ts: exclude exceptions show their folders, and `.gitignore` hides what no exception shows.
+    #[test]
+    fn hides_files_exclude_and_gitignore_matches_but_not_exceptions() {
+        let root = std::env::temp_dir().join(format!("explorer-filter-test-{}", std::process::id()));
+        for dir in ["build", "out", "src", "node_modules/@types", "node_modules/react"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in ["build/keep.txt", "build/other.txt", "out/a.txt", "node_modules/@types/index.d.ts", "a.log", "gulpfile.js", "index.js"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "build/\nout/\n*.log\n").unwrap();
+        let user = root.with_extension("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        let exclude = json!({ "node_modules": true, "*.js": true, "!node_modules/@types": true, "!gulpfile.js": true, "!build/keep.txt": true });
+        settings.lock().unwrap().update_value_derived("files.exclude", Some(&exclude)).unwrap();
+        let mut tree = FileTree::new(Workspace::folder(root.clone()), settings.clone());
+        for folder in ["build", "node_modules", "node_modules/@types"] {
+            tree.expand(&root.join(folder));
+        }
+        let shown = |tree: &FileTree| names(tree).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(shown(&tree), ["build", "keep.txt", "other.txt", "node_modules", "@types", "index.d.ts", "out", "src", ".gitignore", "a.log", "gulpfile.js"]);
+
+        settings.lock().unwrap().update_value_derived("explorer.excludeGitIgnore", Some(&json!(true))).unwrap();
+        assert_eq!(shown(&tree), ["build", "keep.txt", "node_modules", "@types", "index.d.ts", "src", ".gitignore", "gulpfile.js"], "build leads to an exception");
+
+        std::fs::write(root.join("src/.gitignore"), "!*.log\n").unwrap();
+        std::fs::write(root.join("src/b.log"), "").unwrap();
+        tree.expand(&root.join("src"));
+        assert_eq!(shown(&tree)[5..], ["src", ".gitignore", "b.log", ".gitignore", "gulpfile.js"], "a nested negation overrides the root's *.log");
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(user).unwrap();
     }

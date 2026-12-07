@@ -1,5 +1,5 @@
-//! The MainThread* requests the workbench answers itself: mainThreadDocuments.ts, mainThreadEditors.ts with
-//! mainThreadEditor.ts, and mainThreadClipboard.ts. They arrive from the session thread through `main_thread.rs`.
+//! The MainThread* requests the session thread blocks on: mainThreadDocuments.ts, mainThreadEditors.ts with
+//! mainThreadEditor.ts. `main_thread_commands.rs::route` names them; they arrive through `main_thread.rs`.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -10,58 +10,24 @@ use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
 use exthost::settings_file_system;
 use files::encoding;
-use gpui::{ClipboardItem, Context, Window};
+use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::auto_save::SaveReason;
 use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::{
     CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
     on_disk, selections_after, text_between, uri_string,
 };
 use crate::commands::Outcome;
+use crate::editor::decoration_types::TextDecoration;
 use crate::editor::injected_text::InjectionOwner;
 use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
-
-/// The requests `host_request` answers; every other one stays with the session.
-pub const HOST_REQUESTS: &[(&str, &str)] = &[
-    ("MainThreadClipboard", "$readText"),
-    ("MainThreadWindow", "$getInitialState"),
-    ("MainThreadClipboard", "$writeText"),
-    ("MainThreadDocuments", "$tryOpenDocument"),
-    ("MainThreadDocuments", "$trySaveDocument"),
-    ("MainThreadDocuments", "$tryCreateDocument"),
-    ("MainThreadDocumentContentProviders", "$onVirtualDocumentChange"),
-    ("MainThreadDocumentDiff", "$computeDocumentDiff"),
-    ("MainThreadLanguages", "$changeLanguage"),
-    ("MainThreadLanguages", "$tokensAtPosition"),
-    ("MainThreadLanguages", "$computeFullSyntaxHighlighting"),
-    ("MainThreadTextEditors", "$tryShowTextDocument"),
-    ("MainThreadTextEditors", "$trySetSelections"),
-    ("MainThreadTextEditors", "$tryRevealRange"),
-    ("MainThreadTextEditors", "$trySetOptions"),
-    ("MainThreadTextEditors", "$tryApplyEdits"),
-    ("MainThreadTextEditors", "$tryInsertSnippet"),
-    ("MainThreadTextEditors", "$registerTextEditorDecorationType"),
-    ("MainThreadTextEditors", "$removeTextEditorDecorationType"),
-    ("MainThreadTextEditors", "$trySetDecorations"),
-    ("MainThreadTextEditors", "$trySetDecorationsFast"),
-    ("MainThreadTextEditors", "$tryShowEditor"),
-    ("MainThreadTextEditors", "$tryHideEditor"),
-    ("MainThreadTextEditors", "$getDiffInformation"),
-    ("MainThreadPower", "$getSystemIdleState"),
-    ("MainThreadPower", "$getSystemIdleTime"),
-    ("MainThreadPower", "$getCurrentThermalState"),
-    ("MainThreadPower", "$isOnBatteryPower"),
-    ("MainThreadPower", "$startPowerSaveBlocker"),
-    ("MainThreadPower", "$stopPowerSaveBlocker"),
-    ("MainThreadPower", "$isPowerSaveBlockerStarted"),
-    ("MainThreadLanguageFeatures", "$resolvePasteFileData"),
-    ("MainThreadLanguageFeatures", "$resolveDocumentOnDropFileData"),
-];
 
 #[cfg(test)]
 mod tests;
@@ -69,114 +35,70 @@ mod tests;
 type HostResult = Result<Value, Value>;
 
 impl Workbench {
-    /// Answers one of `HOST_REQUESTS`: `Ok` is the reply, `Err` a `SerializedError`.
-    pub fn host_request(&mut self, proxy: &str, method: &str, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> HostResult {
-        let null = Value::Null;
-        let arg = |index: usize| args.get(index).unwrap_or(&null);
-        self.release_host_models(cx);
-        match (proxy, method) {
-            ("MainThreadLanguageFeatures", _) => self.transfer_file_path(arg(1).as_u64().unwrap_or_default(), arg(2).as_str().unwrap_or_default()),
-            ("MainThreadClipboard", "$readText") => Ok(json!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default())),
-            ("MainThreadClipboard", "$writeText") => {
-                cx.write_to_clipboard(ClipboardItem::new_string(arg(0).as_str().unwrap_or_default().to_string()));
-                Ok(null)
-            }
-            ("MainThreadWindow", "$getInitialState") => Ok(self.window_initial_state(window)),
-            ("MainThreadPower", method) => crate::power::request(method, args).map_err(|error| serialized_error(&error)),
-            ("MainThreadDocuments", "$tryOpenDocument") => self.try_open_document(arg(0), arg(1), arg(2), arg(3) == true, cx),
-            ("MainThreadDocuments", "$tryCreateDocument") => self.try_create_document(arg(0), cx),
-            ("workbench", "isDirty") => uri_parts(arg(0)).map(|(scheme, path)| json!(self.editors.model(scheme, &path).is_some_and(|model| model.is_dirty()))),
-            ("workbench", "hasModel") => uri_parts(arg(0)).map(|(scheme, path)| json!(self.editors.model(scheme, &path).is_some())),
-            ("MainThreadDocumentContentProviders", "$onVirtualDocumentChange") => self.virtual_document_change(arg(0), arg(1), cx),
-            ("MainThreadDocumentDiff", "$computeDocumentDiff") => Ok(self.compute_document_diff(arg(0), arg(1), arg(2) == true, arg(3).as_u64().unwrap_or(0), arg(4) == true)),
-            ("MainThreadLanguages", "$changeLanguage") => self.change_host_language(arg(0), arg(1), cx),
-            ("MainThreadLanguages", "$tokensAtPosition") => uri_parts(arg(0)).map(|(scheme, path)| self.tokens_at_position(scheme, &path, arg(1))),
-            ("MainThreadLanguages", "$computeFullSyntaxHighlighting") => Ok(self.full_syntax_highlighting(arg(0).as_str().unwrap_or_default(), arg(1).as_str().unwrap_or_default())),
-            ("workbench", "providerSaveText") => self.provider_save_bytes(arg(0), cx),
-            ("workbench", "providerSaved") => self.provider_saved(arg(0), cx),
-            ("MainThreadTextEditors", "$tryShowTextDocument") => self.try_show_text_document(arg(0), arg(1), window, cx),
-            ("MainThreadTextEditors", "$registerTextEditorDecorationType") => {
-                self.editors.decoration_types.insert(arg(1).as_str().unwrap_or_default().to_string(), arg(2).clone());
-                cx.notify();
-                Ok(null)
-            }
-            ("MainThreadTextEditors", "$removeTextEditorDecorationType") => {
-                let key = arg(0).as_str().unwrap_or_default();
-                self.editors.decoration_types.remove(key);
-                let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
-                for editor in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others) {
-                    editor.text_decorations.retain(|decoration| decoration.key != key);
-                }
-                let content: Vec<_> = self.editors.all_editors().map(|editor| self.decoration_content_text(editor)).collect();
-                let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
-                for (editor, injections) in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others).zip(content) {
-                    editor.set_injected_text(InjectionOwner::DecorationContent, injections);
-                }
-                cx.notify();
-                Ok(null)
-            }
-            // mainThreadEditors.ts: an editor the host no longer has is left alone, without an error.
-            ("MainThreadTextEditors", method @ ("$tryShowEditor" | "$tryHideEditor")) => {
-                let id = arg(0).as_str().unwrap_or_default();
-                let groups = self.groups_in_grid_order();
-                let Some(group) = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id)) else { return Ok(null) };
-                if method == "$tryShowEditor" {
-                    let uri = self.editors.group_active(group).expect("found above").0.document().uri();
-                    self.try_show_text_document(&uri, &json!({ "position": arg(1), "preserveFocus": false }), window, cx)?;
-                    return Ok(null);
-                }
-                self.focus_group(group, window, cx);
-                let index = self.editors.active_index().expect("the group shows the editor");
-                // shortcut: answers before a dirty editor's save prompt closes it, upstream awaits closeEditor; route through the forwarded requests if an extension awaits it.
-                drop(self.close_editors(vec![index], window, cx));
-                Ok(null)
-            }
-            ("MainThreadTextEditors", "$getDiffInformation") => self.editor_line_changes(arg(0).as_str().unwrap_or_default()),
-            ("MainThreadTextEditors", method) => {
-                let id = arg(0).as_str().unwrap_or_default();
-                // A group's active editor or a peek widget's editor, the text editors the host knows.
-                let groups = self.groups_in_grid_order();
-                let group = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id));
-                let peek = self.editors.peek_editors.iter().map(|peek| &peek.editor).find(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
-                let run = |workbench: &mut Self| match method {
-                    "$trySetSelections" => workbench.set_host_selections(arg(1), cx),
-                    "$tryRevealRange" => workbench.reveal_host_range(arg(1), arg(2), cx),
-                    "$trySetOptions" => workbench.set_host_options(arg(1), cx),
-                    "$tryApplyEdits" => workbench.apply_host_edits(arg(1), arg(2), arg(3), cx),
-                    "$tryInsertSnippet" => workbench.insert_host_snippet(arg(1), arg(2), arg(3), arg(4), window, cx),
-                    "$trySetDecorations" | "$trySetDecorationsFast" => {
-                        let key = arg(1).as_str().unwrap_or_default();
-                        let decorations = match method {
-                            "$trySetDecorations" => crate::editor::decoration_types::decorations_from_options(key, arg(2)),
-                            _ => crate::editor::decoration_types::decorations_from_numbers(key, arg(2)),
-                        };
-                        let editor = workbench.editors.active_mut().expect("the group's active editor has the id");
-                        editor.text_decorations.retain(|decoration| decoration.key != key);
-                        editor.text_decorations.extend(decorations);
-                        let injections = workbench.decoration_content_text(workbench.editors.active().expect("found above"));
-                        workbench.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
-                        cx.notify();
-                        Ok(Value::Null)
-                    }
-                    _ => unreachable!("not in HOST_REQUESTS: {method}"),
-                };
-                match (group, peek) {
-                    (Some(group), _) => self.with_group(group, run),
-                    (None, Some(peek)) => self.with_code_editor(peek, run),
-                    (None, None) => Err(serialized_error(&format!("Illegal argument: TextEditor({id})"))),
-                }
-            }
-            _ => unreachable!("not in HOST_REQUESTS: {proxy}.{method}"),
+    pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.editors.decoration_types.remove(key);
+        for editor in self.editors.all_editors_mut() {
+            editor.text_decorations.retain(|decoration| decoration.key != key);
+        }
+        let content: Vec<_> = self.editors.all_editors().map(|editor| self.decoration_content_text(editor)).collect();
+        for (editor, injections) in self.editors.all_editors_mut().zip(content) {
+            editor.set_injected_text(InjectionOwner::DecorationContent, injections);
+        }
+        cx.notify();
+    }
+
+    /// The group whose active editor is the host's text editor `id`.
+    fn host_editor_group(&self, id: &str) -> Option<u32> {
+        self.groups_in_grid_order().into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id))
+    }
+
+    // mainThreadEditors.ts: an editor the host no longer has is left alone, without an error.
+    pub(crate) fn show_host_editor(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        let Some(group) = self.host_editor_group(args[0].as_str().unwrap_or_default()) else { return Ok(Value::Null) };
+        let uri = self.editors.group_active(group).expect("found above").0.document().uri();
+        let position = args.get(1).cloned().unwrap_or(Value::Null);
+        self.try_show_text_document(&uri, &json!({ "position": position, "preserveFocus": false }), window, cx)?;
+        Ok(Value::Null)
+    }
+
+    pub(crate) fn hide_host_editor(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        let Some(group) = self.host_editor_group(args[0].as_str().unwrap_or_default()) else { return Ok(Value::Null) };
+        self.focus_group(group, window, cx);
+        let index = self.editors.active_index().expect("the group shows the editor");
+        // shortcut: answers before a dirty editor's save prompt closes it, upstream awaits closeEditor; route through the forwarded requests if an extension awaits it.
+        drop(self.close_editors(vec![index], window, cx));
+        Ok(Value::Null)
+    }
+
+    /// Runs `run` with the host's text editor `args[0]` active: a group's active editor or a peek widget's editor.
+    pub(crate) fn with_host_editor(&mut self, args: &[Value], run: impl FnOnce(&mut Self) -> HostResult) -> HostResult {
+        let id = args[0].as_str().unwrap_or_default();
+        let group = self.host_editor_group(id);
+        let peek = self.editors.peek_editors.iter().map(|peek| &peek.editor).find(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
+        match (group, peek) {
+            (Some(group), _) => self.with_group(group, run),
+            (None, Some(peek)) => self.with_code_editor(peek, run),
+            (None, None) => Err(serialized_error(&format!("Illegal argument: TextEditor({id})"))),
         }
     }
 
+    pub(crate) fn set_host_decorations(&mut self, key: &str, decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
+        editor.text_decorations.retain(|decoration| decoration.key != key);
+        editor.text_decorations.extend(decorations);
+        let injections = self.decoration_content_text(self.editors.active().expect("found above"));
+        self.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
+        cx.notify();
+        Ok(Value::Null)
+    }
+
     /// `BoundModelReferenceCollection`: models the host opened and no editor shows are disposed after 3 minutes.
-    pub(super) fn release_host_models(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn release_host_models(&mut self, cx: &mut Context<Self>) {
         let count = self.editors.models.len();
         let scm_inputs = self.scm_input_models();
         // A notebook cell's text model lives as long as its notebook, a playground snippet's as long as the playground.
         let playground_open = self.playground_open();
-        self.editors.release_models_except(Instant::now(), |model| {
+        let next_expiry = self.editors.release_models_except(Instant::now(), |model| {
             let scheme = model.document().scheme.clone();
             matches!(scheme.as_str(), crate::notebook::CELL_SCHEME | super::interactive::INPUT_SCHEME | super::comments::INPUT_SCHEME)
                 || (playground_open && scheme == super::walkthrough_part::SNIPPET_SCHEME)
@@ -185,25 +107,45 @@ impl Workbench {
         if self.editors.models.len() != count {
             self.editors_changed(cx);
         }
+        self.schedule_host_model_release(next_expiry, cx);
+    }
+
+    /// The `setTimeout` of `BoundModelReferenceCollection.add`: the models go when their reference expires, without
+    /// waiting for the next host call.
+    fn schedule_host_model_release(&mut self, next_expiry: Option<Instant>, cx: &mut Context<Self>) {
+        let Some(next_expiry) = next_expiry else {
+            self.host_model_release = None;
+            return;
+        };
+        if self.host_model_release.as_ref().is_some_and(|(scheduled, _)| *scheduled == next_expiry) {
+            return;
+        }
+        let task = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(next_expiry.saturating_duration_since(Instant::now())).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.host_model_release = None;
+                workbench.release_host_models(cx);
+            });
+        });
+        self.host_model_release = Some((next_expiry, task));
     }
 
     /// `$tryOpenDocument`: the model of a file, of the bytes an extension's file system provider read
     /// (`provider_content` an array) or of a content provider's text (a string), opened without an editor and kept
     /// while the host references it. `options.encoding` decodes a new model, or a clean open one again.
-    pub(super) fn try_open_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn try_open_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         // uriIdentityService.ts `asCanonicalUri`: where the provider ignores path case, the casing opened first wins.
         if ignore_path_case {
             let lowercase = path.to_string_lossy().to_lowercase();
-            let models = self.editors.editors.iter().chain(&self.editors.models);
-            let first_casing = models.map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
+            let first_casing = self.editors.all_editors().map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
             if let Some(uri) = first_casing {
                 return self.try_open_document(&uri, options, provider_content, false, cx);
             }
         }
         let requested = options["encoding"].as_str();
         if let Some(model) = self.editors.model_mut(scheme, path) {
-            model.text_model_mut().host_reference = Some(Instant::now());
+            model.text_model_mut().add_host_reference(Instant::now());
             if let Some(requested) = requested {
                 let provider_bytes = provider_content.is_array().then(|| serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs"));
                 self.set_model_encoding(uri, scheme, path, requested, provider_bytes, cx)
@@ -245,7 +187,7 @@ impl Workbench {
         };
         let index = self.editors.open_model(document);
         let model = &mut self.editors.models[index];
-        model.text_model_mut().host_reference = Some(Instant::now());
+        model.text_model_mut().add_host_reference(Instant::now());
         model.text_model_mut().associated_file = scheme == "untitled";
         self.editors_changed(cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
@@ -325,7 +267,7 @@ impl Workbench {
     }
 
     /// mainThreadLanguages.ts `$changeLanguage`: a registered language for the model, opened when needed.
-    fn change_host_language(&mut self, uri: &Value, language_id: &Value, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn change_host_language(&mut self, uri: &Value, language_id: &Value, cx: &mut Context<Self>) -> HostResult {
         let language_id = language_id.as_str().unwrap_or_default();
         if !self.languages.is_registered(language_id) {
             return Err(serialized_error(&format!("Unknown language id: {language_id}")));
@@ -341,7 +283,7 @@ impl Workbench {
 
     /// mainThreadLanguages.ts `$tokensAtPosition`: the standard type and range of the token at the position, none
     /// for a model that is not open.
-    fn tokens_at_position(&self, scheme: &str, path: &Path, position: &Value) -> Value {
+    pub(crate) fn tokens_at_position(&self, scheme: &str, path: &Path, position: &Value) -> Value {
         let Some(editor) = self.editors.model(scheme, path) else { return Value::Null };
         let document = editor.document();
         let line_number = position["lineNumber"].as_u64().unwrap_or(1) as usize;
@@ -362,7 +304,7 @@ impl Workbench {
 
     /// `$computeFullSyntaxHighlighting`: the source's TextMate tokens in the language (by id or name) as UTF-16 lengths
     /// with their theme foreground index and font style, a 1-long token per newline, and the theme's color map.
-    fn full_syntax_highlighting(&self, source: &str, language: &str) -> Value {
+    pub(crate) fn full_syntax_highlighting(&self, source: &str, language: &str) -> Value {
         let color_map: Vec<String> = self.theme.tokens.color_map().iter().map(|color| css_hex_alpha(color)).collect();
         let language = if self.languages.is_registered(language) { Some(language) } else { self.languages.id_by_name(language) };
         let Some(grammar) = language.and_then(|language| self.languages.grammars.grammar(language)) else {
@@ -395,7 +337,7 @@ impl Workbench {
     }
 
     /// `$tryCreateDocument`: a new untitled model named `Untitled-<n>` with the first free n.
-    fn try_create_document(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn try_create_document(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let path = (1..).map(|n| PathBuf::from(format!("Untitled-{n}"))).find(|path| self.editors.model("untitled", path).is_none()).expect("a free name");
         let content = options["content"].as_str().unwrap_or_default();
         let language = self.untitled_language(options["language"].as_str().map(str::to_string));
@@ -403,7 +345,7 @@ impl Workbench {
         document.encoding = options["encoding"].as_str().map_or(document.encoding, str::to_string);
         let uri = document.uri();
         let index = self.editors.open_model(document);
-        self.editors.models[index].text_model_mut().host_reference = Some(Instant::now());
+        self.editors.models[index].text_model_mut().add_host_reference(Instant::now());
         self.editors_changed(cx);
         // mainThreadDocuments.ts `_doCreateUntitled` tells the host the new document is dirty, whatever the model says.
         self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);
@@ -412,7 +354,7 @@ impl Workbench {
 
     /// `$onVirtualDocumentChange`: a content provider's new text replaces the model's through `computeMoreMinimalEdits`,
     /// so the change events carry only the changed chars.
-    fn virtual_document_change(&mut self, uri: &Value, value: &Value, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn virtual_document_change(&mut self, uri: &Value, value: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         let Some(model) = self.editors.model(scheme, path) else { return Ok(Value::Null) };
         let document = model.document();
@@ -437,12 +379,7 @@ impl Workbench {
             model.mark_saved();
         }
         if let Some(change) = change {
-            self.send_model_edit(scheme, path, &change, cx);
-            // links.ts `onDidChangeModelContent` of the active editor's model, whatever edited it (a search editor's results).
-            if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
-                self.links_content_changed(&change, cx);
-            }
-            cx.notify();
+            self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
         }
     }
 
@@ -459,7 +396,7 @@ impl Workbench {
     }
 
     /// First half of `$trySaveDocument` through a provider: false without a model, true when clean, else the bytes to write.
-    fn provider_save_bytes(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn provider_save_bytes(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         match self.editors.model(scheme, path) {
             None => return Ok(json!(false)),
@@ -470,7 +407,7 @@ impl Workbench {
     }
 
     /// Second half: the provider wrote the bytes, so the model is clean.
-    fn provider_saved(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn provider_saved(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
         model.mark_saved();
@@ -481,7 +418,7 @@ impl Workbench {
     }
 
     /// `$tryShowTextDocument`: opens the model in the group, preview unless pinned, and returns the editor's id.
-    pub(super) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
         // A notebook cell's document shows in its notebook's editor.
         if uri["scheme"] == crate::notebook::CELL_SCHEME
             && let Some(shown) = self.show_notebook_of_cell(uri, options, window, cx)
@@ -594,8 +531,8 @@ impl Workbench {
     }
 
     /// `setSelections`: one cursor per selection, the first the primary one; nothing scrolls.
-    fn set_host_selections(&mut self, selections: &Value, cx: &mut Context<Self>) -> HostResult {
-        let editor = self.editors.active_mut().expect("checked by host_request");
+    pub(crate) fn set_host_selections(&mut self, selections: &Value, cx: &mut Context<Self>) -> HostResult {
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let selections: Vec<Selection> = selections
             .as_array()
             .into_iter()
@@ -609,13 +546,13 @@ impl Workbench {
             return Ok(Value::Null);
         }
         editor.set_selections(selections);
-        self.host.send_selection(self.editors.active().expect("checked by host_request"), "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         cx.notify();
         Ok(Value::Null)
     }
 
     /// mainThreadEditor.ts `revealRange`: `TextEditorRevealType` Default, InCenter, InCenterIfOutsideViewport, AtTop.
-    fn reveal_host_range(&mut self, range_value: &Value, reveal_type: &Value, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn reveal_host_range(&mut self, range_value: &Value, reveal_type: &Value, cx: &mut Context<Self>) -> HostResult {
         let reveal = match reveal_type.as_u64() {
             Some(1) => VerticalReveal::Center,
             Some(2) => VerticalReveal::CenterIfOutsideViewport,
@@ -635,8 +572,8 @@ impl Workbench {
 
     /// mainThreadEditor.ts `setConfiguration`: `_setIndentConfiguration` (tab size, indent size and spaces, or "auto" to
     /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
-    fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
-        let editor = self.editors.active_mut().expect("checked by host_request");
+    pub(crate) fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
@@ -675,7 +612,7 @@ impl Workbench {
                 _ => "off",
             });
         }
-        let editor = self.editors.active().expect("checked by host_request");
+        let editor = self.editors.active().expect("with_host_editor made it active");
         let options = self.host_editor_options(editor);
         if self.host.send_options(editor, options) {
             cx.notify();
@@ -684,15 +621,15 @@ impl Workbench {
     }
 
     /// mainThreadEditor.ts `applyEdits`: false when the model moved past the host's version.
-    fn apply_host_edits(&mut self, version: &Value, edits: &Value, options: &Value, cx: &mut Context<Self>) -> HostResult {
-        let editor = self.editors.active_mut().expect("checked by host_request");
+    pub(crate) fn apply_host_edits(&mut self, version: &Value, edits: &Value, options: &Value, cx: &mut Context<Self>) -> HostResult {
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         if version.as_u64() != Some(editor.text_model().version_id.into()) {
             return Ok(json!(false));
         }
         if let Some(eol_change) = options["setEndOfLine"].as_u64().and_then(|sequence| editor.push_eol(sequence)) {
-            self.host.send_model_change(&self.editors, self.editors.active().expect("checked by host_request"), &eol_change);
+            self.model_content_changed(Some(eol_change), Cursor::model_change(), cx);
         }
-        let editor = self.editors.active_mut().expect("checked by host_request");
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let edits = edits
             .as_array()
             .into_iter()
@@ -710,15 +647,15 @@ impl Workbench {
             editor.push_undo_stop();
         }
         if change.is_some() {
-            self.editor_edited(change, true, "MainThreadTextEditor", cx);
+            self.model_content_changed(change, Cursor { moved: true, source: "MainThreadTextEditor", reveal: Reveal::All }, cx);
         }
         Ok(json!(true))
     }
 
     /// mainThreadEditor.ts `insertSnippet`: the snippet replaces every range, and each copy's first tab stop is selected.
-    fn insert_host_snippet(&mut self, version: &Value, template: &Value, ranges: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn insert_host_snippet(&mut self, version: &Value, template: &Value, ranges: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        let editor = self.editors.active_mut().expect("checked by host_request");
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         if version.as_u64() != Some(editor.text_model().version_id.into()) {
             return Ok(json!(false));
         }
@@ -791,7 +728,7 @@ fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
 
 /// The scheme and path a model is keyed by; the authority of a non-file URI leads its path as `//authority`,
 /// which `TextDocument::uri` splits off again.
-pub(super) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
+pub(crate) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
     let part = |key: &str| uri[key].as_str().unwrap_or_default();
     let (scheme, authority, path, query) = (part("scheme"), part("authority"), part("path"), part("query"));
     // editor.rs `split_query`: a non-file query stays in the model's path.

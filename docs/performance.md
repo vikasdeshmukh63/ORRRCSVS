@@ -2,7 +2,9 @@
 
 "Fast" is a property the project checks, not a hope. This file has the budgets the port holds today, the rules that keep hot paths fast, how to measure, and the gates that fail on a regression. [ARCHITECTURE.md](../ARCHITECTURE.md) has the map of the code.
 
-The targets are two editors. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be at the same level or better. The port is behind Zed on peak memory and RSS ([Zed](#zed)).
+The goal: the fastest code editor there is, with every feature of VS Code 1.148.0. Fastest means ahead on every benchmark we can run (startup, input latency, frame time, scroll, open a large file, search, terminal throughput, quit) and the lowest memory (RSS, peak footprint, footprint at idle), against Zed and against every smaller native editor we can measure. A feature is never cut to win a number: the port stays 1:1, and the work goes into making the feature cheap.
+
+The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. The port is behind Zed on peak memory and RSS ([Zed](#zed)). Another editor joins as a reference through `port/tools/bench`, the way Zed did.
 
 ## Budgets
 
@@ -37,7 +39,7 @@ The margins come from the spread of the samples in `port/results/benchmark.md`. 
 
 ### No budget yet
 
-Terminal throughput, terminal typing latency, time to open a large file, search time and memory with many editors open have no number and no gate. A budget for one of them starts with a measurement in `port/notes.md`.
+Terminal throughput, time to open a large file and search time have no number and no gate. A budget for one of them starts with a measurement in `port/notes.md`.
 
 ### Zed
 
@@ -77,8 +79,10 @@ The machine is shared, and its load changes a time by about 30%. Check the load 
 |---|---|---|
 | Whole-app budgets | `port/tools/bench > run.tsv`, then `bun port/tools/bench-check.ts run.tsv` | A median is over its budget by more than its margin |
 | Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` | p95 per edit is 16 ms or more |
-| Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median or p95 is 8 ms or more |
+| Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median or p95 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`: p95 per frame is 16 ms or more |
 | Render counts | `port/tools/cargo-test part_view` | A part draws that did not change |
+| Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
+| Memory over a session | `port/tools/studio --lane 'port/tools/memory-soak'` with `MODE` browse, typing or all, after `port/tools/package-app` | The window process's footprint over the last 5 rounds is over 1.3 times that of rounds 3 to 7 (`port/notes.md`, issue 116) |
 
 `port/tools/bench-check.ts` reads the output of `port/tools/bench` and `port/budgets.json`. It prints each metric with its limit and exits 1 on a failure. `port/tools/bench-check.test.ts` shows it red on a planted regression.
 

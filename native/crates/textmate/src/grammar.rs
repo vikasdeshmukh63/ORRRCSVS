@@ -1,7 +1,7 @@
 //! A compiled grammar and line tokenization, ported from vscode-textmate 9.3.2 (grammar.ts,
 //! tokenizeString.ts, basicScopesAttributeProvider.ts). Offsets are UTF-8 byte offsets in the line.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -105,6 +105,10 @@ pub struct Grammar {
     unbalanced_brackets: Vec<Matcher>,
     balanced_allow_any: bool,
     next_line_id: Cell<u64>,
+    /// The root scope and each scope pushed on a scope once: the tokens of every line share them, where a scope per
+    /// token held 190 bytes a token (issue 116). Keyed by the parent's address, which the child keeps alive.
+    root_scopes: OnceCell<Rc<ScopeStack>>,
+    child_scopes: RefCell<HashMap<usize, HashMap<String, Rc<ScopeStack>>>>,
 }
 
 /// One element of the rule stack; the state between lines is the innermost one.
@@ -257,6 +261,8 @@ impl Grammar {
             unbalanced_brackets: matchers(&configuration.unbalanced_bracket_selectors),
             balanced_allow_any,
             next_line_id: Cell::new(0),
+            root_scopes: OnceCell::new(),
+            child_scopes: RefCell::default(),
         }
     }
 
@@ -288,6 +294,8 @@ impl Grammar {
         for token in &mut tokens.tokens {
             token.end = token.end.min(line_length - 1);
         }
+        // A document keeps every line's tokens: without the growth slack they take a third less.
+        tokens.tokens.shrink_to_fit();
         Ok((tokens.tokens, state))
     }
 
@@ -297,13 +305,13 @@ impl Grammar {
     }
 
     fn initial_state(&self) -> State {
-        let root_name = self.rule(self.root_id).name(None, None).unwrap_or_else(|| "unknown".into());
-        let root = Rc::new(ScopeStack {
-            parent: None,
-            language: self.scope_language(&root_name).or_else(|| self.language.clone()),
-            token_type: standard_token_type(&root_name),
-            scope_name: root_name,
-        });
+        let root = self
+            .root_scopes
+            .get_or_init(|| {
+                let root_name = self.rule(self.root_id).name(None, None).unwrap_or_else(|| "unknown".into());
+                Rc::new(ScopeStack { parent: None, language: self.scope_language(&root_name).or_else(|| self.language.clone()), token_type: standard_token_type(&root_name), scope_name: root_name })
+            })
+            .clone();
         Rc::new(StateStack { parent: None, rule_id: self.root_id, enter_pos: Cell::new(-1), anchor_pos: Cell::new(-1), begin_rule_captured_eol: false, end_rule: None, name_scopes: root.clone(), content_name_scopes: root })
     }
 
@@ -315,13 +323,21 @@ impl Grammar {
     fn push_scopes(&self, target: &Rc<ScopeStack>, names: Option<String>) -> Rc<ScopeStack> {
         let Some(names) = names else { return target.clone() };
         let mut result = target.clone();
+        let mut child_scopes = self.child_scopes.borrow_mut();
         for name in names.split(' ') {
-            result = Rc::new(ScopeStack {
+            let children = child_scopes.entry(Rc::as_ptr(&result) as usize).or_default();
+            if let Some(child) = children.get(name) {
+                result = child.clone();
+                continue;
+            }
+            let child = Rc::new(ScopeStack {
                 language: self.scope_language(name).or_else(|| result.language.clone()),
                 token_type: standard_token_type(name).or(result.token_type),
                 parent: Some(result),
                 scope_name: name.to_string(),
             });
+            children.insert(name.to_string(), child.clone());
+            result = child;
         }
         result
     }

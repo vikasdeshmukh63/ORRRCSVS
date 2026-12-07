@@ -11,6 +11,7 @@ use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::MenuAction;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::workbench::editor_options::FONT_FAMILY;
 use super::terminal_view::TerminalInput;
 
 /// decorationStyles.ts `getTerminalDecorationHoverContent(command, undefined, true)` of a finished command.
@@ -112,7 +113,7 @@ impl Workbench {
 
     /// The theme's ANSI colors and xterm's `fontFamily` and `fontSize` options, which the HTML copy carries.
     fn terminal_html_style(&self) -> (crate::terminal::colors::TerminalColors, String, f32) {
-        let family = Some(self.setting("terminal.integrated.fontFamily")).filter(|family| family.as_str().is_some_and(|family| !family.is_empty())).unwrap_or_else(|| self.setting("editor.fontFamily"));
+        let family = Some(self.setting("terminal.integrated.fontFamily")).filter(|family| family.as_str().is_some_and(|family| !family.is_empty())).unwrap_or_else(|| self.setting(FONT_FAMILY.key));
         let size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         // terminalConfigurationService.ts `getFont`: the monospace and (macOS) AppleBraille fallbacks.
         let family = format!("{}, monospace, AppleBraille", family.as_str().unwrap_or_default());

@@ -20,7 +20,6 @@ const CACHE_KEY: &str = "codelens/cache2";
 /// The debouncers' minimum (`CodeLensProvide` and `CodeLensResolve`).
 const DELAY: Duration = Duration::from_millis(250);
 const UI_FONT: &str = ".SystemUIFont";
-const EDITOR_FONT_SIZE: f32 = 12.;
 
 #[derive(Default)]
 pub(super) struct CodeLenses {
@@ -228,7 +227,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        if self.language_features.ordered(REGISTER, &candidate).iter().any(|registration| registration.args.get(2) == Some(&json!(event_handle))) {
+        if self.language_features.ordered(REGISTER, &candidate).iter().any(|registration| registration.event_handle == Some(event_handle)) {
             self.schedule_code_lenses(cx);
         }
     }
@@ -352,12 +351,12 @@ impl Workbench {
     pub(super) fn code_lens_font_size(&self) -> f32 {
         let editor = self.editors.active();
         let size = editor.map(|editor| self.suggest_setting(editor, "editor.codeLensFontSize")).and_then(|size| size.as_f64()).unwrap_or(0.) as f32;
-        let font_size = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let font_size = self.active_editor_font_size();
         if size < 5. { (font_size * 0.9).floor() } else { size }
     }
 
     pub(super) fn code_lens_height(&self) -> f32 {
-        let font_size = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let font_size = self.active_editor_font_size();
         let factor = (self.editors.viewport.line_height / font_size).max(1.3);
         (self.code_lens_font_size() * factor).floor()
     }

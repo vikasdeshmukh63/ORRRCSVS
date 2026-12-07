@@ -79,11 +79,12 @@ pub fn install(cx: &mut App) {
         // With the window active, GPUI calls this inside its `window.update`, where a nested update fails.
         let id = action.id.clone();
         cx.defer(move |cx| {
-            // menubar.ts `runActionInRenderer`: the focused window runs it; with no window Quit quits and the
-            // others open an empty window first.
+            // menubar.ts `runActionInRenderer`: the focused window runs it; with no window Quit quits, New Window
+            // opens one and the others open an empty window first.
             match menu_window(cx) {
                 Some(window) => update_menu_window(window, cx, |workbench, window, cx| workbench.run_menu_command(&id, window, cx)),
                 None if id == "workbench.action.quit" => cx.quit(),
+                None if id == "workbench.action.newWindow" => crate::open_window_or_log(crate::WindowRequest::default(), cx),
                 None => {
                     let Ok(window) = crate::open_window(crate::WindowRequest::default(), cx) else { return };
                     let _ = window.update(cx, |workbench, window, cx| workbench.run_menu_command(&id, window, cx));
@@ -101,6 +102,14 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    #[cfg(target_os = "macos")]
+    cx.set_dock_menu(dock_menu());
+}
+
+/// menubar.ts `install`: the Dock menu's one item, New Window, opens an empty window.
+#[cfg(target_os = "macos")]
+fn dock_menu() -> Vec<MenuItem> {
+    vec![MenuItem::action(native_label(&main_label("miNewWindow", "New &&Window")), RunMenuCommand { id: "workbench.action.newWindow".into() })]
 }
 
 /// The window menu actions go to: the active workbench or editor window, else the frontmost workbench window, else

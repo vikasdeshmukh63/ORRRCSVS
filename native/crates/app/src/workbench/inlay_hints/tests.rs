@@ -189,3 +189,31 @@ fn a_scroll_asks_nothing_while_hints_are_off(cx: &mut TestAppContext) {
     assert_eq!(receiver.try_iter().filter(|message| message.method == "$provideInlayHints").count(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// inlayHintsController.ts `_removeAllDecorations` clears the hints of the editor they were drawn in: hints drawn in an
+/// editor of another group go when the focus moves away, not stay stale there.
+#[gpui::test]
+fn the_hints_of_an_editor_in_another_group_go_when_the_focus_leaves_it(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = crate::workbench::editor_groups::tests::workbench_with("inlay-hints-other-group", &["a.txt"], cx);
+    let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
+    workbench.update(cx, |workbench, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.language_features.register(REGISTER, vec![json!(1), json!({ "scheme": "file" }), json!(null), json!(2)]);
+        workbench.inlay_hints_registrations_changed(cx);
+    });
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.focusNextGroup", vec![], window, cx)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let hints = json!({ "hints": [{ "label": ": number", "position": { "lineNumber": 1, "column": 1 } }] });
+    for message in receiver.try_iter().filter(|message| message.method == "$provideInlayHints") {
+        let _ = message.reply.expect("a call").send(Ok(hints.clone()));
+    }
+    cx.run_until_parked();
+    let shown = |workbench: &Workbench| workbench.editors.model("file", &dir.join("a.txt")).unwrap().injected_text.iter().filter(|injection| injection.owner == InjectionOwner::InlayHint).count();
+    assert_eq!(workbench.read_with(cx, |workbench, _| shown(workbench)), 1, "the hint shows");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.focusPreviousGroup", vec![], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| shown(workbench)), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}

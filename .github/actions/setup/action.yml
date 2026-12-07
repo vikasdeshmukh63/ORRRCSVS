@@ -4,6 +4,9 @@ inputs:
   save-rust-cache:
     description: Save the Rust cache on main. The 10 GB repository cache limit fits the test jobs and the macOS safety job, not every job.
     default: 'true'
+  rust-cache-job:
+    description: Restore the Rust cache of this job instead of the caller's own.
+    default: ''
 
 runs:
   using: composite
@@ -35,10 +38,21 @@ runs:
       with:
         toolchain: stable
         components: clippy
+    - id: zig
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/zig-0.17.1
+        key: zig-0.17.1-${{ runner.os }}-${{ runner.arch }}
     - name: Zig 0.17.1
       # libghostty-vt-sys's build.rs builds libghostty-vt with it.
       shell: bash
+      env:
+        CACHE_HIT: ${{ steps.zig.outputs.cache-hit }}
       run: |
+        echo "$RUNNER_TEMP/zig-0.17.1" >> "$GITHUB_PATH"
+        if [[ $CACHE_HIT == true ]]; then
+          exit 0
+        fi
         case "$RUNNER_OS-$RUNNER_ARCH" in
           macOS-ARM64) zig=zig-aarch64-macos-0.17.1.tar.xz sha=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
           Linux-X64) zig=zig-x86_64-linux-0.17.1.tar.xz sha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
@@ -60,13 +74,19 @@ runs:
           *.zip) unzip -q "$RUNNER_TEMP/$zig" -d "$RUNNER_TEMP"; dir=${zig%.zip} ;;
           *) tar xJf "$RUNNER_TEMP/$zig" -C "$RUNNER_TEMP"; dir=${zig%.tar.xz} ;;
         esac
-        echo "$RUNNER_TEMP/$dir" >> "$GITHUB_PATH"
+        mv "$RUNNER_TEMP/$dir" "$RUNNER_TEMP/zig-0.17.1"
+    - if: steps.zig.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/zig-0.17.1
+        key: ${{ steps.zig.outputs.cache-primary-key }}
     # Saved on failure too: the Windows and Linux tests are red today and would otherwise rebuild from scratch each run.
     # Saved from main only, as longbridge/gpui-component's CI does: five jobs' Rust and upstream caches pass the 10 GB
     # repository limit, and a pull request's caches, scoped to its ref, would evict main's.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: native
+        shared-key: ${{ inputs.rust-cache-job }}
         cache-on-failure: true
         save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-rust-cache == 'true' }}
     # port/patches apply in build-exthost, after this cache, so the key has only what the install and compile read.
@@ -74,7 +94,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
-        key: upstream-1.148.0-pnpm12.16.0-node24-${{ runner.os }}-${{ runner.arch }}
+        key: upstream-1.148.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
     - name: VS Code 1.148.0
       if: steps.upstream.outputs.cache-hit != 'true'
       shell: bash
@@ -87,6 +107,8 @@ runs:
         cd upstream
         VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install
         npx -y pnpm@12.16.0 run compile
+        # Nothing the tests, build-exthost or the smoke run read (port/notes.md "CI"): about half of the cache.
+        rm -rf .git out build/node_modules node_modules/.pnpm/{electron@,@openai+codex,@github+copilot,@anthropic-ai+claude-agent-sdk,@microsoft+copilot-sdk,foundry-local-sdk}*
     # Saved here, not in a post step, so a failing test run later in the job still keeps it.
     - if: steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

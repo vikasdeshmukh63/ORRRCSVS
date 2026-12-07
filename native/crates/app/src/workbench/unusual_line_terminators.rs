@@ -104,7 +104,7 @@ impl Workbench {
     fn remove_unusual_line_terminators(&mut self, (scheme, path): &(String, PathBuf), cx: &mut Context<Self>) {
         let Some(model) = self.editors.model_mut(scheme, path) else { return };
         if let Some(change) = model.remove_unusual_line_terminators() {
-            self.send_model_edit(scheme, path, &change, cx);
+            self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
         }
     }
 }

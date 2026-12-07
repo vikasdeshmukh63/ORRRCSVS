@@ -245,6 +245,39 @@ fn files_associations_change_the_language_of_models_without_a_picked_one(cx: &mu
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// textFileEditorModel.ts `onDidChangeFilesAssociation` fires for every model of the manager, whichever group shows it.
+#[gpui::test]
+fn files_associations_change_the_language_of_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("associations-other-group", "{}", cx);
+    let a = dir.join("a.foo");
+    std::fs::write(&a, "a").unwrap();
+    open(&workbench, &a, cx);
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    std::fs::write(dir.join("User/settings.json"), r#"{ "files.associations": { "*.foo": "markdown" } }"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    let language = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &a).unwrap().document().language_id.clone());
+    assert_eq!(language, "markdown");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textFileEditorModelManager.ts keeps a model while an editor of any group holds it: its picked language and orphan
+/// mark stay when its only editor is in another group.
+#[gpui::test]
+fn a_model_in_another_group_keeps_its_picked_language_and_orphan_mark(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("model-state-other-group", "{}", cx);
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "a").unwrap();
+    open(&workbench, &a, cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.text_files.preferred_languages.insert(("file".into(), a.clone()));
+        workbench.text_files.orphaned.insert(a.clone());
+    });
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    let kept = workbench.read_with(cx, |workbench, _| (workbench.text_files.preferred_languages.contains(&("file".into(), a.clone())), workbench.text_files.orphaned.contains(&a)));
+    assert_eq!(kept, (true, true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {

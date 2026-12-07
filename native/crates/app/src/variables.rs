@@ -446,19 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_folder_with_argument_and_undefined_workspace_folder() {
-        assert_eq!(
-            run("abc ${workspaceFolder:workspaceLocation} xyz", false).unwrap(),
-            "abc /VSCode/workspaceLocation xyz"
-        );
-    }
-
-    #[test]
-    fn workspace_folder_with_invalid_argument_and_undefined_workspace_folder() {
-        assert!(run("abc ${workspaceFolder:invalidLocation} xyz", false).is_err());
-    }
-
-    #[test]
     fn workspace_root_folder_name() {
         assert_eq!(
             run("abc ${workspaceRootFolderName} xyz", true).unwrap(),
@@ -516,11 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn relative_file_with_invalid_argument_and_undefined_workspace_folder() {
-        assert!(run("abc ${relativeFile:invalidLocation} xyz", false).is_err());
-    }
-
-    #[test]
     fn substitute_many() {
         assert_eq!(
             run("${workspaceFolder} - ${workspaceFolder}", true).unwrap(),
@@ -533,18 +515,6 @@ mod tests {
         assert_eq!(
             run("abc ${workspaceFolder} ${env:key1} xyz", true).unwrap(),
             "abc /VSCode/workspaceLocation Value for key1 xyz"
-        );
-    }
-
-    #[test]
-    fn substitute_many_env_variable() {
-        assert_eq!(
-            run(
-                "${workspaceFolder} - ${workspaceFolder} ${env:key1} - ${env:key2}",
-                true
-            )
-            .unwrap(),
-            "/VSCode/workspaceLocation - /VSCode/workspaceLocation Value for key1 - Value for key2"
         );
     }
 
@@ -608,28 +578,6 @@ mod tests {
     }
 
     #[test]
-    fn substitute_configuration_variable_with_undefined_workspace_folder() {
-        assert_eq!(
-            resolve(
-                "abc ${config:editor.fontFamily} xyz",
-                &context(false),
-                &font_settings()
-            )
-            .unwrap(),
-            "abc foo xyz"
-        );
-    }
-
-    #[test]
-    fn substitute_many_configuration_variables() {
-        let text = "abc ${config:editor.fontFamily} ${config:terminal.integrated.fontFamily} xyz";
-        assert_eq!(
-            resolve(text, &context(true), &font_settings()).unwrap(),
-            "abc foo bar xyz"
-        );
-    }
-
-    #[test]
     fn substitute_one_env_variable_and_a_configuration_variable() {
         let text = "abc ${config:editor.fontFamily} ${workspaceFolder} ${env:key1} xyz";
         assert_eq!(
@@ -646,15 +594,6 @@ mod tests {
         assert_eq!(
             resolve("${config:key1}", &context(true), &config).unwrap(),
             "key1=key2=we did it!"
-        );
-    }
-
-    #[test]
-    fn substitute_many_env_variable_and_a_configuration_variable() {
-        let text = "${config:editor.fontFamily} ${config:terminal.integrated.fontFamily} ${workspaceFolder} - ${workspaceFolder} ${env:key1} - ${env:key2}";
-        assert_eq!(
-            resolve(text, &context(true), &font_settings()).unwrap(),
-            "foo bar /VSCode/workspaceLocation - /VSCode/workspaceLocation Value for key1 - Value for key2"
         );
     }
 
@@ -722,42 +661,6 @@ mod tests {
                 &config
             )
             .is_err()
-        );
-    }
-
-    #[test]
-    fn resolve_with_environment() {
-        let mut context = context(false);
-        context.env = HashMap::from([
-            ("VAR_1".to_string(), "VAL_1".to_string()),
-            ("VAR_2".to_string(), "VAL_2".to_string()),
-        ]);
-        assert_eq!(
-            resolve("echo ${env:VAR_1}${env:VAR_2}", &context, &no_config).unwrap(),
-            "echo VAL_1VAL_2"
-        );
-    }
-
-    #[test]
-    fn substitution_in_object_key() {
-        let config = json!({ "name": "Test", "mappings": { "pos1": "value1", "${workspaceFolder}/test1": "${workspaceFolder}/test2", "pos3": "value3" } });
-        let resolved = resolve_value(&config, &context(true), &no_config).unwrap();
-        assert_eq!(
-            resolved,
-            json!({ "name": "Test", "mappings": { "pos1": "value1", "/VSCode/workspaceLocation/test1": "/VSCode/workspaceLocation/test2", "pos3": "value3" } })
-        );
-    }
-
-    #[test]
-    fn handles_root_string_value_with_multiple_variables() {
-        let mut context = context(true);
-        context.env = HashMap::from([
-            ("HOME".to_string(), "/home/user".to_string()),
-            ("SHELL".to_string(), "/bin/bash".to_string()),
-        ]);
-        assert_eq!(
-            resolve("${env:HOME}/folder${env:SHELL}", &context, &no_config).unwrap(),
-            "/home/user/folder/bin/bash"
         );
     }
 

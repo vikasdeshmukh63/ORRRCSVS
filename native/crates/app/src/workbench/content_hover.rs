@@ -17,6 +17,7 @@ use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, 
 use crate::editor::{OpenEditor, Position, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markers::{ERROR, INFO, Marker, WARNING};
+use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
 
 #[derive(Default)]
 pub(super) struct ContentHover {
@@ -213,7 +214,7 @@ const HORIZONTAL_SCROLLING_BY: f32 = 30.;
 
 /// The scroll position (`scrollLeft`, `scrollTop`) a hover scroll action asks for, from the current one, the
 /// visible height and the largest position.
-type HoverScrollTo = fn(Point<f32>, f32, Point<f32>) -> Point<f32>;
+type HoverScrollTo = fn(Point<f32>, f32, Point<f32>, f32) -> Point<f32>;
 
 impl Workbench {
     pub(super) fn hover_settings(&self, editor: &OpenEditor) -> HoverSettings {
@@ -283,7 +284,7 @@ impl Workbench {
             "on" => true,
             "off" => false,
             // isTriggerModifierPressed: the modifier `editor.multiCursorModifier` leaves free.
-            _ => match self.setting("editor.multiCursorModifier") == "alt" {
+            _ => match self.editor_option(editor, &MULTI_CURSOR_MODIFIER) == "alt" {
                 true => mouse.modifiers.platform,
                 false => mouse.modifiers.alt,
             },
@@ -424,14 +425,14 @@ impl Workbench {
         // hoverActions.ts ScrollUpHoverAction to GoToBottomHoverAction, with the `hoverFocused` precondition, and
         // contentHoverWidget.ts's scrolling by the editor's line height, 30px across, the visible height, or to an end.
         let scrolls: [(&str, HoverScrollTo); 8] = [
-            ("editor.action.scrollUpHover", |scroll, _, _| Point::new(scroll.x, scroll.y - crate::editor::LINE_HEIGHT)),
-            ("editor.action.scrollDownHover", |scroll, _, _| Point::new(scroll.x, scroll.y + crate::editor::LINE_HEIGHT)),
-            ("editor.action.scrollLeftHover", |scroll, _, _| Point::new(scroll.x - HORIZONTAL_SCROLLING_BY, scroll.y)),
-            ("editor.action.scrollRightHover", |scroll, _, _| Point::new(scroll.x + HORIZONTAL_SCROLLING_BY, scroll.y)),
-            ("editor.action.pageUpHover", |scroll, height, _| Point::new(scroll.x, scroll.y - height)),
-            ("editor.action.pageDownHover", |scroll, height, _| Point::new(scroll.x, scroll.y + height)),
-            ("editor.action.goToTopHover", |scroll, _, _| Point::new(scroll.x, 0.)),
-            ("editor.action.goToBottomHover", |scroll, _, max| Point::new(scroll.x, max.y)),
+            ("editor.action.scrollUpHover", |scroll, _, _, line_height| Point::new(scroll.x, scroll.y - line_height)),
+            ("editor.action.scrollDownHover", |scroll, _, _, line_height| Point::new(scroll.x, scroll.y + line_height)),
+            ("editor.action.scrollLeftHover", |scroll, _, _, _| Point::new(scroll.x - HORIZONTAL_SCROLLING_BY, scroll.y)),
+            ("editor.action.scrollRightHover", |scroll, _, _, _| Point::new(scroll.x + HORIZONTAL_SCROLLING_BY, scroll.y)),
+            ("editor.action.pageUpHover", |scroll, height, _, _| Point::new(scroll.x, scroll.y - height)),
+            ("editor.action.pageDownHover", |scroll, height, _, _| Point::new(scroll.x, scroll.y + height)),
+            ("editor.action.goToTopHover", |scroll, _, _, _| Point::new(scroll.x, 0.)),
+            ("editor.action.goToBottomHover", |scroll, _, max, _| Point::new(scroll.x, max.y)),
         ];
         for (command, scroll_to) in scrolls {
             self.commands.register(command, move |workbench, _, window, cx| {
@@ -465,7 +466,8 @@ impl Workbench {
     fn scroll_content_hover(&self, scroll_to: HoverScrollTo, cx: &mut Context<Self>) {
         let scroll = &self.content_hover.scroll;
         let (offset, max) = (scroll.offset().map(f32::from), scroll.max_offset().map(f32::from));
-        let target = scroll_to(Point::new(-offset.x, -offset.y), f32::from(scroll.bounds().size.height), max);
+        let line_height = self.active_editor_font_info().line_height;
+        let target = scroll_to(Point::new(-offset.x, -offset.y), f32::from(scroll.bounds().size.height), max, line_height);
         scroll.set_offset(Point::new(px(-target.x), px(-target.y)));
         cx.notify();
     }

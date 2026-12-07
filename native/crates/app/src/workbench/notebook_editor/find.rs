@@ -13,6 +13,9 @@ use super::super::list_scroll::ListId;
 use super::super::input_box_view::{InputId, InputLook, InputView};
 use super::overview_ruler::RulerDecoration;
 use super::{CellReveal, parse_cell_id};
+use crate::editor::Reveal;
+use crate::workbench::editor_options::WORD_SEPARATORS;
+use crate::workbench::model_events::Cursor;
 use crate::editor::find::controller::{Seed, selection_search_string};
 use crate::editor::find::model::search_params;
 use crate::editor::find::replace_pattern::{ReplacePattern, parse_replace_string};
@@ -299,7 +302,7 @@ impl Workbench {
         }
         let Some(model) = self.host.notebooks.model(&notebook) else { return };
         let filters = find.filters;
-        let word_separators = self.setting("editor.wordSeparators");
+        let word_separators = self.setting(WORD_SEPARATORS.key);
         let params = search_params(&find.state, word_separators.as_str().unwrap_or(word_operations::DEFAULT_WORD_SEPARATORS));
         let editing = self.notebook_views.views.get(&tab).map(|view| view.editing.clone()).unwrap_or_default();
         let mut matches = Vec::new();
@@ -490,8 +493,7 @@ impl Workbench {
         };
         if let Some(editor) = self.editors.active_mut() {
             editor.set_selections(vec![Selection { anchor: range.start, head: range.end }]);
-            let editor = self.editors.active().expect("set above");
-            self.host.send_selection(editor, "api");
+            self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         }
         self.reveal_notebook_line(tab, index, range.start.line, cx);
         cx.notify();
@@ -568,7 +570,7 @@ impl Workbench {
         let text = self.notebook_find_replace_pattern().build(found.matches.as_deref(), find.state.preserve_case);
         let edits = vec![(found.range.clone(), text)];
         let uri = find.matches[cell].uri.clone();
-        self.notebook_find_edit_cell(&uri, edits);
+        self.notebook_find_edit_cell(&uri, edits, cx);
         self.notebook_find_research(cx);
         cx.notify();
     }
@@ -585,20 +587,19 @@ impl Workbench {
             .map(|cell| (cell.uri.clone(), cell.content.iter().map(|found| (found.range.clone(), pattern.build(found.matches.as_deref(), preserve_case))).collect()))
             .collect();
         for (uri, edits) in cells {
-            self.notebook_find_edit_cell(&uri, edits);
+            self.notebook_find_edit_cell(&uri, edits, cx);
         }
         self.notebook_find_research(cx);
         cx.notify();
     }
 
     /// One edit of a cell's text model, sent to the extension host as any model change.
-    fn notebook_find_edit_cell(&mut self, uri: &Value, edits: Vec<(Range<Position>, String)>) {
+    fn notebook_find_edit_cell(&mut self, uri: &Value, edits: Vec<(Range<Position>, String)>, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = super::uri_parts(uri) else { return };
         let Some(editor) = self.editors.model_mut(scheme, &path) else { return };
         let edits = edits.into_iter().map(|(range, text)| (range.start, range.end, text, false)).collect();
         let Some(change) = editor.execute_edits(edits, None, crate::editor::EditReason::Unknown("bulkEdit")) else { return };
-        let editor = self.editors.model(scheme, &path).expect("edited above");
-        self.host.send_model_change(&self.editors, editor, &change);
+        self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
     }
 
     /// The find matches of a cell editor: the source matches and which of them is the current one

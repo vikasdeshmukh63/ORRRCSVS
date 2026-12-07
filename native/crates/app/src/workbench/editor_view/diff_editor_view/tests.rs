@@ -104,12 +104,12 @@ fn compute_document_diff_answers_with_line_ranges_and_inner_changes(cx: &mut Tes
     let (dir, workbench, _receiver, cx) = workbench_in("diff-document", cx);
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     // Without models the editor worker has nothing to diff.
-    let missing = workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocumentDiff", "$computeDocumentDiff", &[a.clone(), b.clone(), json!(false), json!(0), json!(false)], window, cx));
+    let missing = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocumentDiff", "$computeDocumentDiff", &[a.clone(), b.clone(), json!(false), json!(0), json!(false)], window, cx));
     assert_eq!(missing, Ok(Value::Null));
     for uri in [&a, &b] {
-        workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocuments", "$tryOpenDocument", &[uri.clone()], window, cx)).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri.clone()], window, cx)).unwrap();
     }
-    let result = workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocumentDiff", "$computeDocumentDiff", &[a, b, json!(false), json!(0), json!(false)], window, cx)).unwrap();
+    let result = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocumentDiff", "$computeDocumentDiff", &[a, b, json!(false), json!(0), json!(false)], window, cx)).unwrap();
     assert_eq!(result["identical"], false);
     assert_eq!(result["changes"][0]["originalRange"], json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 3, "endColumn": 1 }));
     assert_eq!(result["changes"][0]["innerChanges"][0]["modifiedRange"], json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 }));

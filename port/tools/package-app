@@ -107,7 +107,7 @@ const plist = {
 	NSHighResolutionCapable: true,
 	NSSupportsAutomaticGraphicsSwitching: true,
 	NSPrincipalClass: 'NSApplication',
-	NSHumanReadableCopyright: 'Copyright (C) Microsoft Corporation and VSRustium contributors. MIT License.',
+	NSHumanReadableCopyright: 'Copyright (C) VSRustium contributors and Microsoft Corporation. Apache License 2.0, portions MIT License.',
 };
 writeFileSync(join(contents, 'Info.plist.json'), JSON.stringify(plist));
 await Bun.$`plutil -convert xml1 -o ${join(contents, 'Info.plist')} ${join(contents, 'Info.plist.json')}`;
@@ -171,7 +171,12 @@ console.log(verify.stderr.toString().trim());
 if (verify.exitCode === 0) {
 	const zip = join(dirname(out), `VSRustium-${displayVersion(product)}-${platform}-${arch}.zip`);
 	rmSync(zip, { force: true });
-	await Bun.$`ditto -c -k --keepParent ${out} ${zip}`;
+	// Without --norsrc --noextattr ditto stores each file's xattrs as `._` files inside the app; unzippers other than
+	// Archive Utility write them out and break the seal: "VSRustium is damaged" (issue 29).
+	await Bun.$`ditto -c -k --norsrc --noextattr --keepParent ${out} ${zip}`;
+	if ((await Bun.$`zipinfo -1 ${zip}`.text()).split('\n').some((entry) => entry.split('/').at(-1)!.startsWith('._'))) {
+		throw new Error(`${zip} holds AppleDouble ._ files`);
+	}
 	await writeFeedEntries(zip, product, platform, arch);
 }
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];

@@ -11,7 +11,7 @@ A coordinator splits port work across workers, each in its own worktree and bran
 
 A brief is the task, then the contract.
 
-The task names each ledger row with the `rg` command that finds it (`rg -n '^\| workbench/contrib/scm ' port/ledger.md`), each gap by its words in the gaps cell and its `path:line`, the upstream files it follows, and the check that proves it (a `port/tools/cargo-test` filter, a ui-pair fixture). Name the files another worker owns.
+The task names each ledger row with the `rg` command that finds it (`rg -n '^\| workbench/contrib/scm ' port/ledger/units`), each gap by its words in the gaps cell and its `path:line`, the upstream files it follows, and the check that proves it (a `port/tools/cargo-test` filter, a ui-pair fixture). Name the files another worker owns.
 
 Then the contract, verbatim with the placeholders filled:
 
@@ -24,7 +24,7 @@ Done when every gap in the brief has its check and the contract has no placehold
 ## Land a worker's branch
 
 1. Start a fresh worktree at the main branch and rebase the worker's commits onto it.
-2. Resolve conflicts. `README.md`'s coverage block is generated: take either side, then `bun port/tools/readme-coverage.ts`. A `port/ledger.md` row both sides changed keeps only the gaps neither side closed, with the status those gaps allow.
+2. Resolve conflicts. `README.md`'s coverage block is generated: take either side, then `bun port/tools/readme-coverage.ts`. A ledger row both sides changed keeps only the gaps neither side closed, with the status those gaps allow.
 3. Run `bun port/tools/ledger-check.ts`, `bun test port/tools`, `port/tools/cargo-test -p app` and `port/tools/cargo-test -p exthost`, where AGENTS.md says tests run.
 4. Push to main only when the owner asked for it. Then remove the landing worktree and the worker's.
 

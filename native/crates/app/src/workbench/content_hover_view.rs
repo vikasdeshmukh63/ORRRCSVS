@@ -16,13 +16,12 @@ use super::content_hover::{MouseTarget, Part, PartContent, PartStop, ProviderHov
 use super::hover::HoverOptions;
 use super::editor_message::horizontal_in_page;
 use super::markdown_view::MarkdownStyle;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position};
+use super::editor_view::font_info::EditorFont;
+use crate::editor::{OpenEditor, Position};
 use crate::markdown::{MarkdownString, parse, plain_text};
 use crate::markers::{ERROR, HINT, INFO, Marker, WARNING};
 
 const UI_FONT: &str = ".SystemUIFont";
-const EDITOR_FONT: &str = "Menlo";
-const EDITOR_FONT_SIZE: f32 = 12.;
 /// cornerRadius-large.
 pub(super) const RADIUS: f32 = 8.;
 /// sash.ts `size`, centered on the widget's edges.
@@ -55,6 +54,8 @@ impl Workbench {
     pub(super) fn content_hover_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.content_hover.shown.as_ref().filter(|shown| shown.anchor.model_id == editor.model_id)?;
         self.content_hover.drawn.set(true);
+        // contentHoverWidget.ts `_updateFont`: the editor's font size and line height.
+        let font = self.editor_font_info(editor);
         let anchor = shown.anchor;
         if anchor.line >= editor.document().lines.len() || editor.folding.is_hidden(anchor.line) {
             return None;
@@ -78,26 +79,26 @@ impl Workbench {
             size = Size { width, height };
         }
         // contentWidgets.ts `_reduceAnchorCoordinates`: a full-width glyph is 1em of the editor font.
-        let left = secondary_left.max(primary_left - size.width + EDITOR_FONT_SIZE);
+        let left = secondary_left.max(primary_left - size.width + font.size);
         let editor_bounds = self.text_area_bounds.get();
         let window_size = window.viewport_size().map(f32::from);
         let left = horizontal_in_page(left - editor.scroll.left + content_left, size.width, editor_bounds, window_size);
         let anchor_top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
         let space_above = editor_bounds.origin.y + anchor_top - TOP_HEIGHT;
-        let space_below = window_size.height - (editor_bounds.origin.y + anchor_top + LINE_HEIGHT) - BOTTOM_HEIGHT;
+        let space_below = window_size.height - (editor_bounds.origin.y + anchor_top + font.line_height) - BOTTOM_HEIGHT;
         let height = size.height.min(space_above.max(space_below).min(size.height));
         let above = match self.hover_settings(editor).above {
             true => height <= space_above.min(size.height),
             false => height > space_below.min(size.height),
         };
-        let top = if above { anchor_top - size.height } else { anchor_top + LINE_HEIGHT };
+        let top = if above { anchor_top - size.height } else { anchor_top + font.line_height };
         // contentHoverWidget.ts `_updateMaxDimensions` and `_findMaximumRenderingHeight`.
         let last_size = self.content_hover.last_size;
         let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0);
         let space = if above { space_above } else { space_below };
         let max_height = (editor_bounds.size.height / 4.).max(250.).max(last_size.1).min(space);
         let limits = ResizeLimits {
-            min: (self.content_hover.natural_width.get().map_or(MIN_WIDTH, |width| (width + 2.).min(MIN_WIDTH)), LINE_HEIGHT + 8.),
+            min: (self.content_hover.natural_width.get().map_or(MIN_WIDTH, |width| (width + 2.).min(MIN_WIDTH)), font.line_height + 8.),
             max: (max_width, max_height + 2.),
             page_width: window_size.width,
             space,
@@ -142,8 +143,8 @@ impl Workbench {
             .rounded(px(RADIUS))
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .font_family(UI_FONT)
-            .text_size(px(EDITOR_FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .text_size(px(font.size))
+            .line_height(px(font.line_height))
             .cursor_default()
             .occlude()
             .when(measured.is_none(), |widget| widget.invisible())
@@ -186,6 +187,7 @@ impl Workbench {
 
     /// The participants' rows in `hoverOrdinal` order, each participant's parts in its own order, then the status bar.
     fn content_hover_rows(&self, shown: &Shown, editor: &OpenEditor, max_width: f32, max_height: f32, height: Option<f32>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let font = self.editor_font_info(editor);
         let mut parts: Vec<&Part> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
         let focused_part = self.focused_hover_part_index(window);
@@ -195,13 +197,13 @@ impl Workbench {
         for (index, part) in parts.iter().enumerate() {
             let stop = stop_in(index);
             let (row, copy_text) = match &part.content {
-                PartContent::Marker(marker) => (self.marker_hover_row(marker, index, stop, cx), marker_accessible_content(marker)),
+                PartContent::Marker(marker) => (self.marker_hover_row(marker, index, stop, font, cx), marker_accessible_content(marker)),
                 PartContent::Markdown(contents) => {
                     let link = match stop {
                         Some(PartStop::Link(link)) => Some(link),
                         _ => None,
                     };
-                    let (row, text) = self.markdown_hover_row(contents, index, link, max_width, &editor.document().language_id, cx);
+                    let (row, text) = self.markdown_hover_row(contents, index, link, max_width, &editor.document().language_id, font, cx);
                     (self.with_verbosity_actions(row, part.source.as_ref(), index, stop, cx), text)
                 }
                 PartContent::ColorPicker => {
@@ -266,7 +268,6 @@ impl Workbench {
             ([vertical.0, true, !vertical.0], [right - half, vertical.1, SASH_SIZE, SASH_SIZE], corner),
         ];
         let dragging = self.content_hover.resize.as_ref().map(|resize| [resize.north, resize.east, resize.south]);
-        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let workbench = cx.entity();
         let mut elements = Vec::new();
         for (index, (edges, [left, top, width, height], cursor)) in sashes.into_iter().enumerate() {
@@ -281,7 +282,7 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when((dragging == Some(edges) || self.content_hover.hovered_sash == Some(index)) && index < 2, |sash| sash.bg(highlight))
+                .children(self.sash_highlight(("content-hover-sash", index), (dragging == Some(edges) || self.content_hover.hovered_sash == Some(index)) && index < 2, div().absolute().inset_0()))
                 .on_hover(self.content_hover_sash_hover_listener(index, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -366,7 +367,7 @@ impl Workbench {
 
     /// markerHoverParticipant.ts `_renderMarkerHover`: the severity icon, the message in the editor font, the source
     /// and code at 60% opacity, and the related information.
-    fn marker_hover_row(&self, marker: &Marker, index: usize, stop: Option<PartStop>, cx: &mut Context<Self>) -> Div {
+    fn marker_hover_row(&self, marker: &Marker, index: usize, stop: Option<PartStop>, font: EditorFont, cx: &mut Context<Self>) -> Div {
         let (icon, color) = match marker.severity {
             ERROR => ("error", self.color("problemsErrorIcon.foreground")),
             WARNING => ("warning", self.color("problemsWarningIcon.foreground")),
@@ -428,14 +429,14 @@ impl Workbench {
             .gap(px(8.))
             .px(px(8.))
             .py(px(4.))
-            .font_family(EDITOR_FONT)
-            .child(div().flex_none().h(px(LINE_HEIGHT)).flex().items_center().child(self.icon(icon, 16., 16., color)))
+            .font_family(font.family)
+            .child(div().flex_none().h(px(font.line_height)).flex().items_center().child(self.icon(icon, 16., 16., color)))
             .child(message)
     }
 
     /// markdownHoverParticipant.ts `renderMarkdown`: each non-empty markdown string in its own `.hover-contents`.
-    fn markdown_hover_row(&self, contents: &[Value], index: usize, focused_link: Option<usize>, max_width: f32, model_language: &str, cx: &mut Context<Self>) -> (Div, String) {
-        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false };
+    fn markdown_hover_row(&self, contents: &[Value], index: usize, focused_link: Option<usize>, max_width: f32, model_language: &str, font: EditorFont, cx: &mut Context<Self>) -> (Div, String) {
+        let style = MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(font) };
         let mut row = div().min_w_0().flex().flex_col();
         let mut texts = Vec::new();
         let mut links_before = 0;

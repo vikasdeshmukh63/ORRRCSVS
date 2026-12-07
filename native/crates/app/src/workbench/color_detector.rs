@@ -23,7 +23,6 @@ const INNER_WIDTH_EM: f32 = 0.8;
 const MARGIN_EM: f32 = 0.2;
 /// Menlo's advance in em, as inlay_hints.rs.
 const EDITOR_CHAR_EM: f32 = 1233. / 2048.;
-const EDITOR_FONT_SIZE: f32 = 12.;
 
 #[derive(Default)]
 pub(super) struct ColorDetector {
@@ -226,7 +225,7 @@ impl Workbench {
     /// and high contrast themes, `#000` on light ones), 0.2em margins, the pointer cursor; a click shows the picker.
     pub(super) fn color_decorator_element(&self, editor: &OpenEditor, id: usize, left: f32, line_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let data = self.editor_colors(editor).get(id)?;
-        let em = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let em = self.editor_font_size(editor);
         let border = match self.theme.kind.is_light() {
             true => gpui::rgb(0x000000),
             false => gpui::rgb(0xeeeeee),

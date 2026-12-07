@@ -6,7 +6,7 @@ exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
 
 # The memory safety gates of docs/memory-safety.md. rustc checks the first on every build; the second is a clippy lint:
 # cargo gc clippy --workspace --all-targets --locked -- -A clippy::all

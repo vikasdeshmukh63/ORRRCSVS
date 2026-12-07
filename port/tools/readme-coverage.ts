@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
-// Writes the coverage block of README.md (between the `coverage` markers) from port/ledger.md's Units table
+// Writes the coverage block of README.md (between the `coverage` markers) from the ledger's Units table
 // and the milestone work rows of its Work table (`| M23 Linux | ...`), so open platform and uplift work counts too.
 // Run after a ledger recount: bun port/tools/readme-coverage.ts
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readLedger } from './ledger.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -30,10 +31,9 @@ const workNames: Record<string, string> = {
 	'M23 Linux': 'Linux',
 	'M24 Windows': 'Windows',
 };
-const ledger = readFileSync(join(root, 'port/ledger.md'), 'utf8');
-const [work, units] = ledger.split('\n## Units');
+const ledger = readLedger(root);
 const workItems = new Map<string, { done: number; open: number }>();
-for (const line of work.split('\n')) {
+for (const line of [...ledger.openWork, ...ledger.doneWork]) {
 	const cells = line.split(' | ');
 	if (!/^\| M\d+ /.test(line) || cells.length < 5) {
 		continue;
@@ -52,12 +52,8 @@ for (const counts of workItems.values()) {
 	workDone += counts.done;
 	workOpen += counts.open;
 }
-for (const line of units.split('\n')) {
-	const cells = line.split(' | ');
-	if (!line.startsWith('| ') || cells.length < 6 || cells[3] === 'status' || cells[3].startsWith('-')) {
-		continue;
-	}
-	const [id, area, , status, gaps] = cells;
+for (const line of ledger.units) {
+	const [id, area, , status, gaps] = line.split(' | ');
 	if (!(area in areaNames)) {
 		throw new Error(`readme-coverage.ts has no plain name for the ledger area "${area}"`);
 	}
@@ -90,7 +86,7 @@ const bar = (c: typeof total) => {
 const itemsDone = total.verified + workDone;
 const items = inScope(total) + workDone + workOpen;
 const lines = [
-	`**${itemsDone} of ${items} items done (${Math.floor((itemsDone / items) * 100)}%).** ${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1. ${otherParts(inScope(total) - total.verified)}${openWork()}${leftOut(total)} more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from [port/ledger.md](port/ledger.md).`,
+	`**${itemsDone} of ${items} items done (${Math.floor((itemsDone / items) * 100)}%).** ${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1. ${otherParts(inScope(total) - total.verified)}${openWork()}${leftOut(total)} more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).`,
 	'',
 	'```mermaid',
 	`%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%`,

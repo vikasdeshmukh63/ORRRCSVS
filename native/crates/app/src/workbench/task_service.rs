@@ -186,7 +186,7 @@ impl Markers for WorkbenchMarkers<'_> {
     }
 
     fn is_open(&self, resource: &PathBuf) -> bool {
-        self.0.editors.editors.iter().any(|editor| editor.document().path == *resource)
+        self.0.editors.all_editors().any(|editor| editor.document().path == *resource)
     }
 }
 
@@ -1046,5 +1046,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(text.0, "Tasks");
         assert!(text.1.starts_with("Error: there is no registered task type 'missing'."), "{}", text.1);
+    }
+
+    /// problemCollectors.ts `openModels` follows `modelService.onModelAdded`: a file shown only in another group is
+    /// open for `applyTo: openDocuments`.
+    #[gpui::test]
+    fn a_file_in_another_group_is_open_for_the_problem_collector(cx: &mut gpui::TestAppContext) {
+        let (dir, workbench, cx) = crate::workbench::editor_groups::tests::workbench_with("task-open-other-group", &["a.txt"], cx);
+        crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+        let open = workbench.read_with(cx, |workbench, _| WorkbenchMarkers(workbench).is_open(&dir.join("a.txt")));
+        assert!(open);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

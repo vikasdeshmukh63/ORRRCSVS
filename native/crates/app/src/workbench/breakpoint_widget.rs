@@ -366,8 +366,8 @@ impl Workbench {
     /// nothing but whitespace before it (`.start-of-line` is absolute).
     pub(super) fn sync_stack_frame_columns(&mut self) {
         let char_width = self.editors.viewport.char_width;
-        let wanted: Vec<Vec<InjectedText>> = self.editors.editors.iter().chain(&self.editors.models).map(|editor| self.stack_frame_columns(editor, char_width)).collect();
-        for (editor, injections) in self.editors.editors.iter_mut().chain(&mut self.editors.models).zip(wanted) {
+        let wanted: Vec<Vec<InjectedText>> = self.editors.all_editors().map(|editor| self.stack_frame_columns(editor, char_width)).collect();
+        for (editor, injections) in self.editors.all_editors_mut().zip(wanted) {
             let current = editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::StackFrameColumn);
             if !current.eq(injections.iter()) {
                 editor.set_injected_text(InjectionOwner::StackFrameColumn, injections);
@@ -500,7 +500,7 @@ impl Workbench {
 
     pub(crate) fn close_breakpoint_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(widget) = self.breakpoint_widget.take() else { return };
-        if let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.document().uri_string() == widget.model_uri) {
+        if let Some(editor) = self.editors.all_tabs_mut().find(|editor| editor.document().uri_string() == widget.model_uri) {
             editor.remove_view_zone(widget.zone_id);
         }
         window.focus(&self.editor_focus, cx);

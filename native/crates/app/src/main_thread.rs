@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use exthost::extension_management::WindowExtensions;
-use exthost::main_thread::{MainThread, serialized_error};
+use exthost::main_thread::{MainThread, Path, serialized_error};
 use exthost::main_thread_files::{Providers, resource};
 use exthost::rpc::{Arg, Reply};
 use exthost::session::{CallResult, Session, URL_PROTOCOL};
@@ -18,11 +18,13 @@ use serde_json::{Value, json};
 
 use crate::host_sync::HostMessage;
 use crate::uri::Uri;
-use crate::workbench::host_requests::HOST_REQUESTS;
 use crate::workbench::text_model_resolver::ContentProviders;
 
+#[cfg(test)]
+mod tests;
+
 pub struct HostRequest {
-    pub proxy: String,
+    pub proxy: &'static str,
     pub method: String,
     pub args: Vec<Value>,
     pub reply: Sender<Result<Value, Value>>,
@@ -39,7 +41,7 @@ pub struct WorkbenchMainThread {
 }
 
 impl MainThread for WorkbenchMainThread {
-    fn handle(&mut self, session: &mut Session, proxy: &str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>> {
+    fn handle(&mut self, session: &mut Session, proxy: &'static str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>> {
         let mut args: Vec<Value> = args
             .iter()
             .map(|arg| match arg {
@@ -76,7 +78,7 @@ impl MainThread for WorkbenchMainThread {
                     std::fs::read(path.as_str().unwrap_or_default()).map(Reply::Buffer).map_err(|error| serialized_error(&error.to_string()))
                 }));
             }
-            _ if !HOST_REQUESTS.contains(&(proxy, method)) => return None,
+            _ if crate::main_thread_commands::path(proxy, method) != Some(Path::Blocking) => return None,
             _ => {}
         }
         // mainThreadFileSystem.ts reads and writes through the extension host; the session thread can call it, the GPUI thread cannot.
@@ -170,8 +172,9 @@ impl MainThread for WorkbenchMainThread {
                     false => session.send_request(message.proxy, message.method, args),
                 }
             };
-            if let Some(reply) = message.reply {
-                self.waiting.push((req, message.cancellable, reply));
+            match message.reply {
+                Some(reply) => self.waiting.push((req, message.cancellable, reply)),
+                None => session.forget_result(req),
             }
         }
         let mut still_waiting = Vec::new();
@@ -191,9 +194,9 @@ impl MainThread for WorkbenchMainThread {
 
 impl WorkbenchMainThread {
     /// Runs one request on the GPUI thread and waits for its answer.
-    fn ask(&self, proxy: &str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
+    fn ask(&self, proxy: &'static str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
         let (reply, receiver) = channel();
-        let request = HostRequest { proxy: proxy.to_string(), method: method.to_string(), args, reply };
+        let request = HostRequest { proxy, method: method.to_string(), args, reply };
         // The workbench is gone once its window closes; the host hears the request was canceled.
         if self.requests.unbounded_send(request).is_err() {
             return Err(serialized_error("Canceled"));
@@ -203,9 +206,9 @@ impl WorkbenchMainThread {
 
     /// `ask` for an answer that waits on the workbench's dialogs and host calls (a save's dialogs and format on save):
     /// the workbench's calls go out and their answers come in meanwhile; the host's own requests wait, as in `serve`.
-    fn ask_while_pumping(&mut self, session: &mut Session, proxy: &str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
+    fn ask_while_pumping(&mut self, session: &mut Session, proxy: &'static str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
         let (reply, receiver) = channel();
-        let request = HostRequest { proxy: proxy.to_string(), method: method.to_string(), args, reply };
+        let request = HostRequest { proxy, method: method.to_string(), args, reply };
         if self.requests.unbounded_send(request).is_err() {
             return Err(serialized_error("Canceled"));
         }

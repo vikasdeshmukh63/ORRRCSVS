@@ -573,7 +573,7 @@ impl Workbench {
         }
         let markdown = MarkdownString::from_value(message);
         let enablements = crate::keybindings::command_enablements(&self.extensions);
-        let style = MarkdownStyle { font_size: 13., line_height: 18.2, foreground: self.foreground_or("sideBar.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false };
+        let style = MarkdownStyle { font_size: 13., line_height: 18.2, foreground: self.foreground_or("sideBar.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
         let lines = message_lines(markdown.value);
         let count = lines.len();
         let mut rendered = div().w_full().flex().flex_col();

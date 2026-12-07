@@ -819,7 +819,7 @@ impl Workbench {
                 .top(px(6.))
                 .left(px(12. + metrics.content_left()))
                 .whitespace_nowrap()
-                .font_family(super::editor_view::EDITOR_FONT)
+                .font_family(metrics.font_family)
                 .text_size(px(metrics.font_size))
                 .line_height(px(metrics.line_height))
                 .text_color(self.color("editor.placeholder.foreground"))

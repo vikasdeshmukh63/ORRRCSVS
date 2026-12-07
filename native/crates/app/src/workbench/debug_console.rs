@@ -5,8 +5,8 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Pixels, Task, Window, div, prelude::*, px};
-use serde_json::json;
+use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, StyledText, Task, Window, div, prelude::*, px};
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::debug_commands::REPL_VIEW_ID;
@@ -16,6 +16,7 @@ use crate::commands::Outcome;
 use crate::debug::ansi::AnsiColor;
 use crate::debug::session::{ReplElement, Severity, Variable};
 use super::panel::PanelView;
+use super::text_selection::TextSurface;
 use super::view_filter::ViewFilter;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
@@ -27,6 +28,9 @@ pub const DEBUG_PANEL_ID: &str = "workbench.panel.repl";
 const HISTORY_STORAGE_KEY: &str = "debug.repl.history";
 const FILTER_HISTORY_STORAGE_KEY: &str = "debug.repl.filterHistory";
 const FILTER_VALUE_STORAGE_KEY: &str = "debug.repl.filterValue";
+
+/// The console's texts in the window's `TextSelection` (repl.css `user-select: text`).
+const REPL_TEXTS: TextSurface = "repl";
 
 pub struct DebugConsole {
     pub focus: FocusHandle,
@@ -378,6 +382,28 @@ impl Workbench {
             workbench.open_repl_find(window, cx);
             Outcome::done()
         });
+        for id in ["repl.action.copyAll", "workbench.debug.action.copyAll"] {
+            self.commands.register(id, |workbench, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(workbench.repl_visible_content()));
+                Outcome::done()
+            });
+        }
+        self.commands.register("debug.replCopy", |workbench, args, window, cx| {
+            workbench.copy_repl_row(args, window, cx);
+            Outcome::done()
+        });
+        self.commands.register("debug.replPaste", |workbench, _, window, cx| {
+            let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty()) else { return Outcome::done() };
+            let value = format!("{}{pasted}", workbench.debug_console.input.value);
+            workbench.edit_debug_console_input(|input| input.set_value(value), cx);
+            window.focus(&workbench.debug_console.input_focus, cx);
+            Outcome::done()
+        });
+        // repl.ts `debug.collapseRepl`: the port's console rows do not expand, so only `view.focus()` is left.
+        self.commands.register("debug.collapseRepl", |workbench, _, window, cx| {
+            window.focus(&workbench.debug_console.input_focus, cx);
+            Outcome::done()
+        });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
             if expression.trim().is_empty() {
@@ -446,6 +472,7 @@ impl Workbench {
         let font_size = 12.;
         let line_height = (font_size * 1.4_f32).round();
         let padding = if self.debug_console.find.open { FIND_PADDING } else { 0. };
+        self.text_selection.begin(REPL_TEXTS);
         let mut rows = div().id("repl-tree").debug_selector(|| "repl-tree".into()).px(px(10.)).pt(px(4. + padding)).pb(px(4.)).flex().flex_col();
         let shown = self.shown_repl_session();
         let mut shown_elements = Vec::new();
@@ -455,10 +482,21 @@ impl Workbench {
             }
             shown_elements.push(element);
             if self.repl_find_keeps(element) {
-                rows = rows.child(self.repl_element(index, element, line_height, cx));
+                // `flex_none`: once the rows overflow, a shrinking row would stop at its `min_h` and a wrapped output
+                // would draw over the row below (issue #82).
+                rows = rows.child(self.repl_element(index, element, line_height, cx).flex_none().debug_selector(move || format!("repl-element-{index}")));
             }
         }
-        let tree = div().relative().flex_1().min_h_0().child(self.scrollable("repl-tree", None, rows, cx).size_full()).children(self.repl_find_widget(&shown_elements, window, cx));
+        let list = self
+            .text_selection_root(REPL_TEXTS, self.scrollable("repl-tree", None, rows, cx).size_full(), cx)
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.focus, cx)))
+            // repl.ts `tree.onMouseClick`: the input takes the focus unless the click selected text or find is open.
+            .on_mouse_up(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
+                if workbench.text_selection.is_collapsed() && !workbench.debug_console.find.open {
+                    window.focus(&workbench.debug_console.input_focus, cx);
+                }
+            }));
+        let tree = div().relative().flex_1().min_h_0().child(list).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
         let input = div()
@@ -468,6 +506,7 @@ impl Workbench {
             .items_center()
             .border_t_1()
             .border_color(self.color("panel.border"))
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
             .child(self.icon("chevron-right", 20., 16., prompt_color))
             .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)));
         let console = div()
@@ -479,7 +518,6 @@ impl Workbench {
             .font_family("Menlo")
             .text_size(px(font_size))
             .line_height(px(line_height))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
             .child(tree)
             .child(input);
         div()
@@ -523,7 +561,7 @@ impl Workbench {
         (text, highlights)
     }
 
-    fn repl_element(&self, index: usize, element: &ReplElement, line_height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn repl_element(&self, index: usize, element: &ReplElement, line_height: f32, cx: &mut Context<Self>) -> Div {
         let severity_color = |severity: Severity| match severity {
             Severity::Warning => self.color("debugConsole.warningForeground"),
             Severity::Error => self.color("debugConsole.errorForeground"),
@@ -533,11 +571,14 @@ impl Workbench {
         match element {
             ReplElement::Output { value, severity, source, count, .. } => {
                 let (text, highlights) = self.ansi_output(value.strip_suffix('\n').unwrap_or(value));
-                let mut row = div().flex().items_start().min_h(px(line_height));
+                let mut row = self.repl_menu_row(index, false, cx).flex().items_start().min_h(px(line_height));
                 if *count > 1 {
                     row = row.child(div().flex_none().mr(px(6.)).px(px(4.)).rounded(px(8.)).bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(count.to_string()));
                 }
-                row = row.child(div().flex_1().min_w_0().text_color(severity_color(*severity)).whitespace_normal().child(gpui::StyledText::new(text).with_highlights(highlights)));
+                let text = SharedString::from(text);
+                let styled = StyledText::new(text.clone()).with_highlights(highlights);
+                let selection = self.selectable_text(REPL_TEXTS, styled.layout(), text, "\n");
+                row = row.child(div().relative().flex_1().min_w_0().text_color(severity_color(*severity)).whitespace_normal().child(selection).child(styled));
                 if let Some((path, line)) = source {
                     let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                     let (path, line) = (std::path::PathBuf::from(path), *line as usize);
@@ -551,31 +592,129 @@ impl Workbench {
                             .hover(|source| source.underline())
                             .child(format!("{name}:{line}"))
                             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                                // replOutputElementRenderer's `e.stopPropagation()`: the input does not take the focus back.
+                                cx.stop_propagation();
                                 workbench.open_file(path.clone(), true, window, cx);
                                 workbench.select_range(&path, crate::anything_quick_access::TextRange { start_line_number: line, start_column: 1, end_line_number: line, end_column: 1 }, cx);
                             })),
                     );
                 }
-                row.into_any_element()
+                row
             }
             ReplElement::Variable { variable, severity, .. } => {
-                let mut label = self.expression_label(variable, &self.repl_find_name_highlights(variable), None);
+                let mut label = self.expression_label_in(variable, &self.repl_find_name_highlights(variable), None, Some(REPL_TEXTS));
                 if variable.name.is_empty() {
                     label = label.text_color(severity_color(*severity));
                 }
-                div().flex().min_h(px(line_height)).child(self.icon(if variable.has_children() { "chevron-right" } else { "blank" }, 16., 16., self.foreground_or("icon.foreground"))).child(label).into_any_element()
+                self.repl_menu_row(index, false, cx).flex().min_h(px(line_height)).child(self.icon(if variable.has_children() { "chevron-right" } else { "blank" }, 16., 16., self.foreground_or("icon.foreground"))).child(label)
             }
             ReplElement::Evaluation { input, result, .. } => {
                 let icon = self.foreground_or("icon.foreground");
-                let mut rows = div().flex().flex_col().child(div().flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(self.repl_input_label(input)));
+                let styled = self.repl_input_label(input);
+                let selection = self.selectable_text(REPL_TEXTS, styled.layout(), input.clone().into(), "\n");
+                let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(div().relative().child(selection).child(styled));
+                let mut rows = div().flex().flex_col().child(input_row);
                 if let Some(result) = result {
                     let shown = Variable { name: String::new(), ..result.clone() };
-                    rows = rows.child(div().flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label(&shown, &[], None)));
+                    rows = rows.child(self.repl_menu_row(index, true, cx).flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label_in(&shown, &[], None, Some(REPL_TEXTS))));
                 }
-                rows.into_any_element()
+                rows
             }
         }
     }
+
+    /// A tree row whose context menu is `MenuId.DebugConsoleContext`, its commands given the element's index and whether
+    /// the row is an evaluation's result, as `getActionsContext` gives them the element.
+    fn repl_menu_row(&self, index: usize, result: bool, cx: &mut Context<Self>) -> Div {
+        div().on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+            let context = workbench.key_context(window);
+            workbench.show_context_menu(crate::menus::MenuId::DebugConsoleContext, &context, Bounds::new(event.position, Default::default()), vec![json!(index), json!(result)], window, cx);
+        }))
+    }
+
+    /// The row's `IReplElement.toString()`, and for an evaluation's result the expression it evaluated.
+    fn repl_row_text(&self, index: usize, result: bool) -> Option<(String, Option<&str>)> {
+        match self.debug.repl.get(index)? {
+            ReplElement::Output { value, count, .. } => Some((repl_output_text(value, *count), None)),
+            ReplElement::Variable { variable, .. } => Some((variable_text(variable), None)),
+            ReplElement::Evaluation { input, result: Some(evaluated), .. } if result => Some((evaluated.value.clone(), Some(input))),
+            ReplElement::Evaluation { input, .. } => Some((input.clone(), None)),
+        }
+    }
+
+    /// repl.ts `getVisibleContent`: the shown elements' text, each trimmed at its end, one per line.
+    fn repl_visible_content(&self) -> String {
+        let mut content = String::new();
+        let mut push = |text: &str| {
+            content.push_str(text.trim_end());
+            content.push('\n');
+        };
+        for element in self.shown_repl_elements() {
+            if !self.repl_element_visible(element) || !self.repl_find_keeps(element) {
+                continue;
+            }
+            match element {
+                ReplElement::Output { value, count, .. } => push(&repl_output_text(value, *count)),
+                ReplElement::Variable { variable, .. } => push(&variable_text(variable)),
+                ReplElement::Evaluation { input, result, .. } => {
+                    push(input);
+                    if let Some(result) = result {
+                        push(&result.value);
+                    }
+                }
+            }
+        }
+        content
+    }
+
+    /// repl.ts `debug.replCopy`: the selected text, else the row's; an evaluation's result is evaluated again with
+    /// the `clipboard` context when the adapter `supportsClipboardContext` (`tryEvaluateAndCopy`).
+    fn copy_repl_row(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.text_selection.to_text();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            return;
+        }
+        let (Some(index), result) = (args.first().and_then(Value::as_u64), args.get(1) == Some(&json!(true))) else { return };
+        let Some((text, expression)) = self.repl_row_text(index as usize, result) else { return };
+        let text = strip_ansi(&text);
+        let expression = expression.map(str::to_owned);
+        let session_id = self.debug.focus.session.clone();
+        let supported = session_id.as_deref().and_then(|id| self.debug.session(id)).is_some_and(|session| session.capabilities["supportsClipboardContext"] == true);
+        let (Some(expression), Some(session_id), Some(frame), true) = (expression, session_id, self.debug.focus.frame, supported) else {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            return;
+        };
+        let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": expression, "frameId": frame, "context": "clipboard" }));
+        cx.spawn_in(window, async move |_, cx| {
+            let copied = match reply.await {
+                Ok(Ok(body)) => body["result"].as_str().map_or(text, str::to_owned),
+                _ => text,
+            };
+            cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied))).ok();
+        })
+        .detach();
+    }
+}
+
+/// debugModel.ts `Variable.toString`: `name: value`, the value alone without a name.
+fn variable_text(variable: &Variable) -> String {
+    match variable.name.is_empty() {
+        true => variable.value.clone(),
+        false => format!("{}: {}", variable.name, variable.value),
+    }
+}
+
+/// replModel.ts `SimpleReplElement.toString`: the value once per time it was output in a row.
+fn repl_output_text(value: &str, count: u32) -> String {
+    let mut text = value.to_owned();
+    for _ in 1..count {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(value);
+    }
+    text
 }
 
 pub(super) fn repl_element_session(element: &ReplElement) -> &str {
@@ -876,5 +1015,102 @@ mod tests {
         assert_eq!(requests[0]["arguments"]["arguments"]["name"], "A");
         assert!(starts.is_empty());
         workbench.update(cx, |workbench, _| assert!(workbench.debug.repl.is_empty()));
+    }
+
+    /// repl.css `user-select: text`: a drag across the rows selects their text and Copy copies it; a click without a
+    /// drag gives the input the focus (repl.ts `tree.onMouseClick`).
+    #[gpui::test]
+    fn a_drag_selects_the_consoles_text_and_copy_copies_it(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.repl = vec![output("s", "first line\n"), ReplElement::Evaluation { session_id: "s".into(), input: "1 + 1".into(), result: Some(Variable { value: "2".into(), ..Default::default() }) }];
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("repl-element-0").expect("drawn");
+        let evaluation = cx.debug_bounds("repl-element-1").expect("drawn");
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(first.origin + gpui::point(px(1.), px(8.)), gpui::MouseButton::Left, none);
+        cx.simulate_mouse_move(evaluation.bottom_right() - gpui::point(px(1.), px(4.)), gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(evaluation.bottom_right() - gpui::point(px(1.), px(4.)), gpui::MouseButton::Left, none);
+        workbench.update_in(cx, |workbench, window, _| {
+            assert_eq!(workbench.text_selection.to_text(), "first line\n1 + 1\n2");
+            assert!(workbench.debug_console.focus.is_focused(window), "a selection keeps the focus off the input");
+        });
+        // The test workbench loads no keybindings: Cmd+C runs this command.
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.clipboardCopyAction", Vec::new(), window, cx)));
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("first line\n1 + 1\n2"));
+        cx.simulate_click(first.origin + gpui::point(px(30.), px(8.)), none);
+        workbench.update_in(cx, |workbench, window, _| {
+            assert_eq!(workbench.text_selection.to_text(), "");
+            assert!(workbench.debug_console.input_focus.is_focused(window));
+        });
+    }
+
+    /// repl.ts's `MenuId.DebugConsoleContext` actions: Copy copies the row without its escape sequences when nothing
+    /// is selected, Copy All the shown rows (`getVisibleContent`).
+    #[gpui::test]
+    fn the_context_menu_copies_the_row_or_every_shown_row(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let repeated = ReplElement::Output { session_id: "s".into(), value: "again".into(), severity: Severity::Info, source: None, count: 2 };
+            workbench.debug.repl = vec![output("s", "\u{1b}[31mred\u{1b}[0m  \n"), output("other", "hidden"), repeated];
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("repl-element-0").expect("drawn");
+        cx.simulate_mouse_down(first.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        let (titles, args) = workbench.read_with(cx, |workbench, _| {
+            let menu = workbench.context_menu.as_ref().expect("a context menu shows");
+            let title = |action: &crate::menus::MenuAction| match action {
+                crate::menus::MenuAction::Command { title, enabled: true, .. } => title.clone(),
+                crate::menus::MenuAction::Command { title, .. } => format!("({title})"),
+                _ => "---".into(),
+            };
+            (menu.levels[0].actions.iter().map(title).collect::<Vec<_>>(), menu.args.clone())
+        });
+        assert_eq!(titles, ["Copy", "Copy All", "(Paste)", "---", "Collapse All", "Clear Console", "Debug Console: Focus Find"]);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.replCopy", args, window, cx)));
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("red  \n"));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.debug.action.copyAll", Vec::new(), window, cx)));
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("\u{1b}[31mred\u{1b}[0m\nagain\nagain\n"));
+    }
+
+    /// repl.ts `tryEvaluateAndCopy`: Copy on an evaluation's result evaluates its expression again with the
+    /// `clipboard` context when the adapter supports it.
+    #[gpui::test]
+    fn copy_on_a_result_evaluates_it_for_the_clipboard(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = workbench_with_host(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions = vec![running(json!({ "supportsClipboardContext": true }))];
+            workbench.debug.focus = super::super::debug_service::DebugFocus { session: Some("a".into()), thread: Some(1), frame: Some(3) };
+            workbench.debug.repl = vec![ReplElement::Evaluation { session_id: "a".into(), input: "user".into(), result: Some(Variable { value: "{…}".into(), ..Default::default() }) }];
+            drop(workbench.execute_command("debug.replCopy", vec![json!(0), json!(true)], window, cx));
+        });
+        cx.run_until_parked();
+        let (requests, _) = adapter_traffic(&receiver);
+        let evaluate = requests.iter().find(|request| request["command"] == "evaluate").expect("an evaluate request");
+        assert_eq!(evaluate["arguments"], json!({ "expression": "user", "frameId": 3, "context": "clipboard" }));
+    }
+
+    /// repl.css `.word-wrap .monaco-tl-contents`: a long output wraps, and the row below starts under its last line,
+    /// also once the rows overflow the panel (a flex item shrinks to its `min-height` there).
+    #[gpui::test]
+    fn a_wrapped_output_pushes_the_next_row_down(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        let long = "Another exception was thrown: Assertion failed: file:///Volumes/Dados/Dev/flutter_bin/flutter/packages/flutter/lib/src/widgets/framework.dart:5940:12\n";
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.repl = [long, "next\n"].repeat(20).into_iter().map(|value| output("s", value)).collect();
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        cx.run_until_parked();
+        let long = cx.debug_bounds("repl-element-0").expect("drawn");
+        let next = cx.debug_bounds("repl-element-1").expect("drawn");
+        assert!(long.size.height >= px(17.) * 2., "the long output wraps: {long:?}");
+        assert!(next.top() >= long.bottom(), "{next:?} under {long:?}");
     }
 }

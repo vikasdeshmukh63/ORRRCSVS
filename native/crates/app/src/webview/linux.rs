@@ -44,7 +44,16 @@ thread_local! {
 /// GTK lives on the thread that initialized it: GPUI's main thread on X11, which unit tests do not run on. GPUI on
 /// Wayland has no X window to hold the view.
 pub fn supported() -> bool {
-    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && gpui::guess_compositor() == "X11" && gtk::init().is_ok()))
+    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && gpui::guess_compositor() == "X11" && init_gtk()))
+}
+
+/// `gtk::init` with GDK restricted to X11 (a `GDK_BACKEND` naming another backend then fails init): `set_allowed_backends`
+/// only counts before GTK opens a display, and `embedded_window` needs that display to be X11.
+fn init_gtk() -> bool {
+    if !gtk::is_initialized() {
+        gdk::set_allowed_backends("x11");
+    }
+    gtk::init().is_ok() && gdk::Display::default().is_some_and(|display| display.is::<gdkx11::X11Display>())
 }
 
 /// Runs GTK's pending events from GPUI's loop, which has no glib main context to share.

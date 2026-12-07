@@ -34,12 +34,10 @@ pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtensio
     folders.iter().map(|folder| scan_extension(folder, true)).collect()
 }
 
-/// extensionsScannerService.ts `scanDevSystemExtensions`: product.json `builtInExtensions` (js-debug and its
-/// companions) from `.build/builtInExtensions`, where port/tools/fetch-builtin-extensions puts them.
-pub fn scan_dev_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
-    let product: Value = serde_json::from_slice(&std::fs::read(app_root.join("product.json"))?)?;
-    let names = product["builtInExtensions"].as_array().into_iter().flatten().filter_map(|extension| extension["name"].as_str());
-    let folders = names.map(|name| app_root.join(".build/builtInExtensions").join(name)).filter(|folder| folder.join("package.json").is_file());
+/// extensionsScannerService.ts `scanDevSystemExtensions`: the named extensions (product.json `builtInExtensions` and
+/// `portBuiltInExtensions`) from `.build/builtInExtensions`, where port/tools/fetch-builtin-extensions puts them.
+pub fn scan_dev_system_extensions<'a>(app_root: &Path, names: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Vec<ScannedExtension>> {
+    let folders = names.into_iter().map(|name| app_root.join(".build/builtInExtensions").join(name)).filter(|folder| folder.join("package.json").is_file());
     folders.map(|folder| scan_extension(&folder, true)).collect()
 }
 

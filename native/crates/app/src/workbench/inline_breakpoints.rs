@@ -46,10 +46,10 @@ impl Workbench {
     /// after a `debug-breakpoint-placeholder` of `0.9em` when it has one.
     pub(super) fn sync_inline_breakpoints(&mut self, cx: &mut Context<Self>) {
         self.request_breakpoint_candidates(cx);
-        let placeholder = 0.9 * super::editor_view::EDITOR_FONT_SIZE * self.editor_zoom.multiplier() / self.editors.viewport.char_width;
+        let placeholder = 0.9 * self.active_editor_font_size() / self.editors.viewport.char_width;
         let mut widgets = HashMap::new();
         let mut wanted = Vec::new();
-        for editor in self.editors.editors.iter().chain(&self.editors.models) {
+        for editor in self.editors.all_editors() {
             let (editor_widgets, injections) = self.inline_breakpoints(editor, placeholder);
             if !editor_widgets.is_empty() {
                 widgets.insert(editor.document().uri_string(), editor_widgets);
@@ -57,7 +57,7 @@ impl Workbench {
             wanted.push(injections);
         }
         self.debug.inline_breakpoints.widgets = widgets;
-        for (editor, injections) in self.editors.editors.iter_mut().chain(&mut self.editors.models).zip(wanted) {
+        for (editor, injections) in self.editors.all_editors_mut().zip(wanted) {
             let current = editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::InlineBreakpoint);
             if !current.eq(injections.iter()) {
                 editor.set_injected_text(InjectionOwner::InlineBreakpoint, injections);
@@ -118,7 +118,7 @@ impl Workbench {
             return;
         };
         let mut asks = Vec::new();
-        for editor in self.editors.editors.iter().chain(&self.editors.models) {
+        for editor in self.editors.all_editors() {
             let document = editor.document();
             let uri = document.uri_string();
             let mut lines: Vec<u32> = self.debug.model.breakpoints_in(&uri).map(Breakpoint::line_number).filter(|line| *line as usize <= document.lines.len()).collect();

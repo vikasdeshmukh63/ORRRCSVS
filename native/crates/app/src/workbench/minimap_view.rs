@@ -13,7 +13,6 @@ use gpui::{
     Task, TextRun, Window, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use image::{Frame, RgbaImage};
-use serde_json::json;
 
 use super::Workbench;
 use crate::editor::minimap::{
@@ -21,9 +20,13 @@ use crate::editor::minimap::{
     SliderOptions, compute_minimap_layout, contained_minimap_line_count, decoration_fills, render_lines,
 };
 use crate::editor::folding::{FoldDecoration, hidden_range};
-use crate::editor::section_headers::{FindOptions, MARK_SECTION_HEADER_REGEX, SectionHeader, find_section_headers, fit_section_header};
+use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header};
 use crate::editor::{OpenEditor, Position, TextModel, VERTICAL_SCROLLBAR_WIDTH, Viewport};
 use crate::theme::relative_luminance;
+use crate::workbench::editor_options::{
+    MINIMAP_AUTOHIDE, MINIMAP_ENABLED, MINIMAP_MARK_SECTION_HEADER_REGEX, MINIMAP_MAX_COLUMN, MINIMAP_RENDER_CHARACTERS, MINIMAP_SCALE, MINIMAP_SECTION_HEADER_FONT_SIZE, MINIMAP_SECTION_HEADER_LETTER_SPACING,
+    MINIMAP_SHOW_MARK_SECTION_HEADERS, MINIMAP_SHOW_REGION_SECTION_HEADERS, MINIMAP_SHOW_SLIDER, MINIMAP_SIDE, MINIMAP_SIZE,
+};
 
 /// minimap.css `.minimap-slider` opacity transition, and `_hideSliderAfterScrollScheduler`.
 const SLIDER_FADE: Duration = Duration::from_millis(100);
@@ -294,12 +297,12 @@ impl Workbench {
             return None;
         }
         let viewport = self.editors.viewport;
-        let settings = self.minimap_settings();
+        let settings = self.minimap_settings(editor);
         let sampling = info.is_sampling.then(|| Rc::new(self.sticky_minimap_sampling(editor, viewport, pixel_ratio, settings.layout)));
         let layout = self.minimap_layout(editor, info, pixel_ratio, viewport, sampling.as_deref());
         let image = self.minimap_image(editor, &info, &layout, sampling.as_deref());
         let fills = self.minimap_decorations(editor, &info, &layout, sampling.as_deref(), cx);
-        let label_options = self.section_header_options();
+        let label_options = self.section_header_options(editor);
         let labels = self.minimap_section_labels(editor, &info, pixel_ratio, &layout, &label_options, sampling.as_deref());
         let background = self.minimap_background();
         let label_background = Rgba { a: 0.7, ..background };
@@ -633,7 +636,7 @@ impl Workbench {
     fn minimap_mouse_over_changed(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.minimap.update_slider(now);
-        if self.minimap_settings().autohide == Autohide::Mouseover {
+        if self.editors.active().is_some_and(|editor| self.minimap_settings(editor).autohide == Autohide::Mouseover) {
             self.minimap.autohide.set(self.minimap.mouse_over, now, AUTOHIDE_TRANSITION);
         }
         cx.notify();
@@ -664,7 +667,7 @@ impl Workbench {
             return;
         }
         self.minimap.scroll_top = editor.scroll.top;
-        if self.minimap_settings().autohide == Autohide::Scroll {
+        if self.minimap_settings(editor).autohide == Autohide::Scroll {
             self.minimap.autohide.set(true, Instant::now(), AUTOHIDE_TRANSITION);
             self.minimap.active = Some(cx.spawn(async move |workbench, cx| {
                 // `_hideSoon`: 500ms, again while the pointer is over the minimap.
@@ -714,43 +717,38 @@ pub(super) struct SectionHeaderOptions {
 }
 
 impl Workbench {
-    /// `EditorMinimap.validate`: an unknown value falls back to the default; `scale` and `maxColumn` are clamped.
-    pub(super) fn minimap_settings(&self) -> MinimapSettings {
-        let string = |key: &str| self.setting(&format!("editor.minimap.{key}")).as_str().map(str::to_owned);
-        let number = |key: &str, default: f64, min: f64, max: f64| self.setting(&format!("editor.minimap.{key}")).as_f64().map_or(default, |value| value.floor().clamp(min, max));
-        let defaults = MinimapOptions::default();
+    /// `EditorMinimap.validate` of the code editor's `editor.minimap` (minimap.ts `options.get(EditorOption.minimap)`).
+    pub(super) fn minimap_settings(&self, editor: &OpenEditor) -> MinimapSettings {
         let layout = MinimapOptions {
-            size: match string("size").as_deref() {
-                Some("fill") => MinimapSize::Fill,
-                Some("fit") => MinimapSize::Fit,
+            size: match self.editor_option(editor, &MINIMAP_SIZE) {
+                "fill" => MinimapSize::Fill,
+                "fit" => MinimapSize::Fit,
                 _ => MinimapSize::Proportional,
             },
-            side: if string("side").as_deref() == Some("left") { MinimapSide::Left } else { MinimapSide::Right },
-            render_characters: self.setting("editor.minimap.renderCharacters").as_bool().unwrap_or(defaults.render_characters),
-            max_column: number("maxColumn", defaults.max_column, 1., 10000.),
-            scale: number("scale", defaults.scale, 1., 3.),
+            side: if self.editor_option(editor, &MINIMAP_SIDE) == "left" { MinimapSide::Left } else { MinimapSide::Right },
+            render_characters: self.editor_option(editor, &MINIMAP_RENDER_CHARACTERS),
+            max_column: self.editor_option(editor, &MINIMAP_MAX_COLUMN) as f64,
+            scale: self.editor_option(editor, &MINIMAP_SCALE) as f64,
         };
         MinimapSettings {
-            enabled: self.setting("editor.minimap.enabled").as_bool().unwrap_or(true),
+            enabled: self.editor_option(editor, &MINIMAP_ENABLED),
             layout,
-            slider_always: string("showSlider").as_deref() == Some("always"),
-            autohide: match string("autohide").as_deref() {
-                Some("mouseover") => Autohide::Mouseover,
-                Some("scroll") => Autohide::Scroll,
+            slider_always: self.editor_option(editor, &MINIMAP_SHOW_SLIDER) == "always",
+            autohide: match self.editor_option(editor, &MINIMAP_AUTOHIDE) {
+                "mouseover" => Autohide::Mouseover,
+                "scroll" => Autohide::Scroll,
                 _ => Autohide::None,
             },
         }
     }
 
-    pub(super) fn section_header_options(&self) -> SectionHeaderOptions {
-        let float = |key: &str, default: f64, min: f64, max: f64| self.setting(key).as_f64().unwrap_or(default).clamp(min, max);
-        let mark_regex = self.setting("editor.minimap.markSectionHeaderRegex");
-        let mark_regex = mark_regex.as_str().filter(|pattern| onig::Regex::new(pattern).is_ok()).unwrap_or(MARK_SECTION_HEADER_REGEX);
+    /// sectionHeaders.ts `createOptions(editor.getOption(EditorOption.minimap))`.
+    pub(super) fn section_header_options(&self, editor: &OpenEditor) -> SectionHeaderOptions {
         SectionHeaderOptions {
-            show_region: self.setting("editor.minimap.showRegionSectionHeaders") != json!(false),
-            mark_regex: (self.setting("editor.minimap.showMarkSectionHeaders") != json!(false)).then(|| mark_regex.to_string()),
-            font_size: float("editor.minimap.sectionHeaderFontSize", 9., 4., 32.),
-            letter_spacing: float("editor.minimap.sectionHeaderLetterSpacing", 1., 0., 5.),
+            show_region: self.editor_option(editor, &MINIMAP_SHOW_REGION_SECTION_HEADERS),
+            mark_regex: self.editor_option(editor, &MINIMAP_SHOW_MARK_SECTION_HEADERS).then(|| self.editor_option(editor, &MINIMAP_MARK_SECTION_HEADER_REGEX)),
+            font_size: self.editor_option(editor, &MINIMAP_SECTION_HEADER_FONT_SIZE),
+            letter_spacing: self.editor_option(editor, &MINIMAP_SECTION_HEADER_LETTER_SPACING),
         }
     }
 }

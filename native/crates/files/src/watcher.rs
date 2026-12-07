@@ -75,6 +75,8 @@ struct Watch {
     real_root: PathBuf,
     recursive: bool,
     excludes: Vec<Glob>,
+    /// Whether the FSEvents stream has the path; a path below a recursive watch's gets its events from that one.
+    registered: bool,
 }
 
 impl Watch {
@@ -126,18 +128,40 @@ impl Watcher {
         // parseWatcherPatterns: relative to the watched path, ignoring case as macOS does.
         let excludes = excludes.iter().map(|pattern| glob::parse(pattern, glob::Options { ignore_case: true, ..glob::Options::default() })).collect();
         let real_root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-        self.fs_events.watch(path, mode)?;
-        self.watches.lock().unwrap().insert(id, Watch { root: path.to_path_buf(), real_root, recursive, excludes });
+        // nodejsWatcherLib.ts `doWatchWithExistingWatcher`: notify restarts its one FSEvents stream, resolving every
+        // path again, on each watch, so a language server watching thousands of files kept a core busy (issue 116).
+        let registered = !covered_by_recursive(&self.watches.lock().unwrap(), &real_root);
+        if registered {
+            let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+            self.fs_events.watch(path, mode)?;
+        }
+        self.watches.lock().unwrap().insert(id, Watch { root: path.to_path_buf(), real_root, recursive, excludes, registered });
         Ok(())
     }
 
     pub fn unwatch(&mut self, id: u64) {
-        let Some(watch) = self.watches.lock().unwrap().remove(&id) else { return };
-        if !self.watches.lock().unwrap().values().any(|other| other.root == watch.root) {
-            let _ = self.fs_events.unwatch(&watch.root);
+        let mut watches = self.watches.lock().unwrap();
+        let Some(watch) = watches.remove(&id) else { return };
+        if !watch.registered || watches.values().any(|other| other.registered && other.root == watch.root) {
+            return;
+        }
+        let _ = self.fs_events.unwatch(&watch.root);
+        // The watches below this one's path get their own place in the stream.
+        let mut uncovered: Vec<u64> = watches.iter().filter(|(_, other)| !other.registered).map(|(id, _)| *id).collect();
+        uncovered.sort_by_key(|id| watches[id].real_root.as_os_str().len());
+        for id in uncovered {
+            if covered_by_recursive(&watches, &watches[&id].real_root) {
+                continue;
+            }
+            let other = watches.get_mut(&id).expect("listed above");
+            let mode = if other.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+            other.registered = self.fs_events.watch(&other.root, mode).is_ok();
         }
     }
+}
+
+fn covered_by_recursive(watches: &HashMap<u64, Watch>, real_path: &Path) -> bool {
+    watches.values().any(|watch| watch.registered && watch.recursive && real_path.starts_with(&watch.real_root))
 }
 
 /// parcel's FSEvents handling: a create, remove or rename is an add when the path exists afterwards, else a delete.
@@ -231,6 +255,52 @@ mod tests {
         // /var/folders is a link to /private/var/folders; the path comes back as requested.
         assert!(seen.contains(&change(dir.join("seen.txt").to_str().unwrap(), Added)), "{seen:?}");
         assert!(!seen.iter().any(|change| change.path.starts_with(dir.join(".git"))), "{seen:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // tsserver watches each file it reads: 2000 watches below a workspace folder took seconds of a core.
+    #[test]
+    fn files_below_a_recursive_watch_do_not_restart_the_stream() {
+        let dir = std::env::temp_dir().join(format!("files-watch-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for id in 1..=2000 {
+            std::fs::write(dir.join(format!("{id}.ts")), "").unwrap();
+        }
+        let mut watcher = Watcher::new(|_| {}).unwrap();
+        watcher.watch(0, &dir, true, &[]).unwrap();
+        let start = Instant::now();
+        for id in 1..=2000 {
+            watcher.watch(id, &dir.join(format!("{id}.ts")), false, &[]).unwrap();
+        }
+        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_below_a_recursive_watch_keeps_its_events_when_that_watch_goes() {
+        let dir = std::env::temp_dir().join(format!("files-watch-covered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("watched.txt");
+        std::fs::write(&file, "").unwrap();
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
+        watcher.watch(1, &dir, true, &[]).unwrap();
+        watcher.watch(2, &file, false, &[]).unwrap();
+        assert!(!watcher.watches.lock().unwrap()[&2].registered, "the folder's stream covers the file");
+        watcher.unwatch(1);
+        assert!(watcher.watches.lock().unwrap()[&2].registered);
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(&file, "changed").unwrap();
+        let mut seen = Vec::new();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.iter().any(|change| change.path == file) {
+                break;
+            }
+        }
+        assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

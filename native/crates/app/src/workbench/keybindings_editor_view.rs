@@ -1279,8 +1279,7 @@ impl Workbench {
     fn column_sash(&self, index: usize, x: f32, state: SashState, border: Rgba, cx: &mut Context<Self>) -> AnyElement {
         let editor = &self.keybindings_editor;
         let active = editor.sash_hovered == Some(index) || editor.columns.dragged_sash() == Some(index);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
-        let line = |color: Rgba| div().absolute().left(px(SASH_SIZE / 2.)).top(px(TABLE_HEADER_HEIGHT + 1.)).bottom_0().w(px(1.)).bg(color);
+        let line = || div().absolute().left(px(SASH_SIZE / 2.)).top(px(TABLE_HEADER_HEIGHT + 1.)).bottom_0().w(px(1.));
         let sash = div()
             .id(("column-sash", index))
             .absolute()
@@ -1288,8 +1287,8 @@ impl Workbench {
             .bottom_0()
             .left(px(x - SASH_SIZE / 2.))
             .w(px(SASH_SIZE))
-            .when(active, |sash| sash.child(line(hover_border)))
-            .child(line(border));
+            .children(self.sash_highlight(("column-sash", index), active, line()))
+            .child(line().bg(border));
         if state == SashState::Disabled {
             return sash.into_any_element();
         }

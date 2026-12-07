@@ -10,7 +10,8 @@ use gpui::{AnyElement, Context, Modifiers, MouseButton, MouseDownEvent, Task, Wi
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::editor_view::EDITOR_FONT;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
@@ -18,6 +19,7 @@ use crate::languages::Languages;
 use crate::theme::Theme;
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
+use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
 /// `_updateHintsDecorators`: after an edit the hints before the cursor keep their lengths this long at least.
@@ -28,7 +30,6 @@ const MAX_DECORATORS: usize = 1500;
 const CACHE_SIZE: usize = 50;
 /// Menlo's advance is 1233/2048 em: the editor font's char width per px of font size, for the padding's px.
 pub(super) const EDITOR_CHAR_EM: f32 = 1233. / 2048.;
-const EDITOR_FONT_SIZE: f32 = 12.;
 
 #[derive(Default)]
 pub(super) struct InlayHints {
@@ -258,7 +259,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        self.language_features.ordered(REGISTER, &candidate).iter().filter_map(|registration| registration.args.get(3).and_then(Value::as_u64)).collect()
+        self.language_features.ordered(REGISTER, &candidate).iter().filter_map(|registration| registration.event_handle).collect()
     }
 
     fn release_inlay_hint_lists(&self, lists: Vec<(u64, u64)>) {
@@ -430,12 +431,12 @@ impl Workbench {
     }
 
     fn inlay_hint_layout(&self, editor: &OpenEditor) -> HintLayout {
-        let editor_font_size = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let editor_font_size = self.editor_font_size(editor);
         // `_getLayoutInfo`: the editor's font size when the setting is under 5 or over the editor's.
         let size = self.suggest_setting(editor, "editor.inlayHints.fontSize").as_f64().unwrap_or(0.) as f32;
         let font_size = if size < 5. || size > editor_font_size { editor_font_size } else { size };
         let family = self.suggest_setting(editor, "editor.inlayHints.fontFamily");
-        let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(EDITOR_FONT).to_owned();
+        let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(self.editor_font_family(editor)).to_owned();
         let padding = self.suggest_setting(editor, "editor.inlayHints.padding") == json!(true);
         let maximum_length = self.suggest_setting(editor, "editor.inlayHints.maximumLength").as_u64().unwrap_or(43) as usize;
         HintLayout { font_size, editor_font_size, family, padding, maximum_length }
@@ -536,7 +537,7 @@ impl Workbench {
             return None;
         }
         item.resolved = true;
-        let supports_resolve = self.language_features.all(REGISTER).any(|registration| registration.handle == item.handle && registration.args.get(2) == Some(&json!(true)));
+        let supports_resolve = self.language_features.all(REGISTER).any(|registration| registration.handle == item.handle && registration.supports_resolve);
         if !supports_resolve {
             return None;
         }
@@ -613,13 +614,13 @@ impl Workbench {
             })
             .collect();
         let change = editor.execute_edits(replaces, None, crate::editor::EditReason::Unknown("inlayHint.default"));
-        self.editor_edited(change, true, "api", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "api", reveal: Reveal::All }, cx);
         self.schedule_inlay_hints(Duration::ZERO, cx);
     }
 
     /// clickLinkGesture.ts `hasTriggerModifier`: Cmd, or Alt when `editor.multiCursorModifier` is `ctrlCmd`.
     fn link_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.setting("editor.multiCursorModifier") == json!("ctrlCmd") {
+        match self.active_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" {
             true => modifiers.alt,
             false => modifiers.platform,
         }
@@ -663,11 +664,11 @@ struct HintLayout {
 }
 
 fn hint_editor(editors: &crate::editor::EditorGroup, model_id: u32) -> Option<&OpenEditor> {
-    editors.editors.iter().chain(&editors.models).find(|editor| editor.model_id == model_id)
+    editors.all_editors().find(|editor| editor.model_id == model_id)
 }
 
 fn hint_editor_mut(editors: &mut crate::editor::EditorGroup, model_id: u32) -> Option<&mut OpenEditor> {
-    editors.editors.iter_mut().chain(&mut editors.models).find(|editor| editor.model_id == model_id)
+    editors.all_editors_mut().find(|editor| editor.model_id == model_id)
 }
 
 fn pressed(modifiers: Modifiers) -> bool {

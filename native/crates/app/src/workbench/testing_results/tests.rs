@@ -159,12 +159,12 @@ fn a_markdown_messages_text_can_be_selected_and_copied(cx: &mut TestAppContext) 
     cx.simulate_mouse_down(first_row, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(text.origin + gpui::point(gpui::px(400.), gpui::px(45.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(text.origin + gpui::point(gpui::px(400.), gpui::px(45.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.markdown_selected_text(), "The sum failed\n\nsecond"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.text_selection.to_text(), "The sum failed\n\nsecond"));
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.clipboardCopyAction", Vec::new(), window, cx));
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("The sum failed\n\nsecond"));
     cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: first_row, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
     cx.simulate_mouse_up(first_row, gpui::MouseButton::Left, gpui::Modifiers::none());
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.markdown_selected_text(), "The"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.text_selection.to_text(), "The"));
 }
 
 /// testResultsViewContent.ts `setCallStackFrames` and callStackWidget.ts: a message's stack trace lists after it, a
@@ -267,6 +267,7 @@ fn cmd_click_on_a_word_in_a_frame_opens_its_file_there(cx: &mut TestAppContext) 
 #[gpui::test]
 fn an_opened_diffable_message_shows_expected_and_actual_in_a_diff_editor(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("test-results-diff", TESTS, cx);
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, window, _| {
         add_results(workbench);
         workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "not equal", "expected": "1\n2", "actual": "1\n3", "contextValue": null, "location": null }));

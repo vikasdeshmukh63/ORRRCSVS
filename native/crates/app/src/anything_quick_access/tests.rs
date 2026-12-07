@@ -88,12 +88,49 @@ fn entries(root: &str, relative: &[&str]) -> Vec<FileEntry> {
 fn file_results_put_label_matches_first() {
     let files = entries("/w", &["README.md", "docs/guide.md", "notes.txt", "package.json", "src/main.ts", "src/util.ts"]);
     let query = prepare_query("main");
-    let results = file_search_results(&files, &query, &mut FuzzyScorerCache::new());
+    let results = file_search_results(&files, &query);
     assert_eq!(results, [PathBuf::from("/w/src/main.ts")]);
     let query = prepare_query("ts");
-    let results = file_search_results(&files, &query, &mut FuzzyScorerCache::new());
+    let results = file_search_results(&files, &query);
     // Equal label scores fall back to `compareAnything`, which sorts the labels.
     assert_eq!(results, [PathBuf::from("/w/src/main.ts"), PathBuf::from("/w/src/util.ts"), PathBuf::from("/w/notes.txt")]);
+}
+
+fn large_workspace(count: usize) -> Vec<FileEntry> {
+    let relative: Vec<String> = (0..count).map(|i| format!("modules/module{}/sub{}/file{i}Controller.php", i % 300, i % 17)).collect();
+    entries("/w", &relative.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+// rawSearchService.ts `sortResults` keeps the top `maxResults` (`arrays.top`): the same picks as a full stable sort.
+#[test]
+fn file_results_over_the_limit_are_the_best_of_a_full_sort() {
+    let files = large_workspace(3000);
+    for filter in ["co", "file1", "m1/s"] {
+        let query = prepare_query(filter);
+        let mut cache = FuzzyScorerCache::new();
+        let mut expected: Vec<&FileEntry> = files.iter().filter(|file| search::file_search::fuzzy_contains(&file.relative_path, &query.piece.normalized_lowercase)).collect();
+        assert!(expected.len() > MAX_RESULTS, "{filter} matches {}", expected.len());
+        expected.sort_by(|a, b| fuzzy_scorer::compare_items_by_fuzzy_score(&file_match_item(a), &file_match_item(b), &query, true, &mut cache));
+        expected.truncate(MAX_RESULTS);
+        let expected: Vec<PathBuf> = expected.into_iter().map(|file| file.path.clone()).collect();
+        assert_eq!(file_search_results(&files, &query), expected, "{filter}");
+    }
+}
+
+// Quick Open in a 100k file workspace, scored off the main thread: 808 ms per keystroke before issue 116, 74 ms after
+// (M1 Max). cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture
+#[test]
+#[ignore]
+fn quick_open_keystroke_time() {
+    let files = large_workspace(100_000);
+    let start = std::time::Instant::now();
+    let filters = ["c", "co", "con", "cont", "contr", "file12"];
+    for filter in filters {
+        file_search_results(&files, &prepare_query(filter));
+    }
+    let per_keystroke = start.elapsed() / filters.len() as u32;
+    println!("quick open, 100k files: {per_keystroke:?} per keystroke");
+    assert!(per_keystroke < std::time::Duration::from_millis(150), "{per_keystroke:?} per keystroke");
 }
 
 #[test]

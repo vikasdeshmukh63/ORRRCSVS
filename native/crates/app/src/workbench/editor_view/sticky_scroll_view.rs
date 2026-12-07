@@ -7,6 +7,8 @@ use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Mod
 use serde_json::json;
 
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
+use crate::workbench::editor_options::{STICKY_SCROLL_ENABLED, STICKY_SCROLL_MAX_LINE_COUNT, STICKY_SCROLL_SCROLL_WITH_EDITOR};
+use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
 use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, utf16_column, column_x};
@@ -54,11 +56,11 @@ struct StickyLine {
 
 impl Workbench {
     /// `editor.stickyScroll.maxLineCount` (1 to 20) with sticky scroll on, else 0.
-    pub(super) fn sticky_scroll_lines(&self) -> usize {
-        if self.setting(ENABLED) != json!(true) {
+    pub(in crate::workbench) fn sticky_scroll_lines(&self, editor: &OpenEditor) -> usize {
+        if !self.editor_option(editor, &STICKY_SCROLL_ENABLED) {
             return 0;
         }
-        self.setting("editor.stickyScroll.maxLineCount").as_u64().map_or(5, |count| count.clamp(1, 20) as usize)
+        self.editor_option(editor, &STICKY_SCROLL_MAX_LINE_COUNT)
     }
 
     /// `_findRenderingData`: the lines the widget shows, with the one under Shift showing its scope's end, and
@@ -98,7 +100,7 @@ impl Workbench {
         }
         let fold_icon_opacity = self.sticky_scroll.fold_icons.opacity(now);
         let focused_index = self.sticky_scroll.is_focused(window).then_some(self.sticky_scroll.focused_index);
-        let scroll_left = if self.setting("editor.stickyScroll.scrollWithEditor") == json!(false) { 0. } else { editor.scroll.left };
+        let scroll_left = if !self.editor_option(editor, &STICKY_SCROLL_SCROLL_WITH_EDITOR) { 0. } else { editor.scroll.left };
         let gutter = self.color("editorStickyScrollGutter.background");
         let background = self.color("editorStickyScroll.background");
         let hover = self.color("editorStickyScrollHover.background");
@@ -368,7 +370,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("sticky lines show only with an editor open");
         let before = (editor.selections.clone(), editor.folding.hidden().to_vec());
         if editor.toggle_sticky_fold(line, index, viewport) {
-            self.cursors_changed(before.0, Reveal::Nothing, "api", cx);
+            let moved = editor.selections != before.0;
+            self.cursor_position_changed(Cursor { moved, source: "api", reveal: Reveal::Nothing }, cx);
             self.folds_changed(&before.1);
             self.editor_scrolled(cx);
         }
@@ -379,7 +382,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("sticky lines show only with an editor open");
         let before = editor.selections.clone();
         editor.set_selections(vec![Selection::caret(position)]);
-        self.cursors_changed(before, reveal, "api", cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source: "api", reveal }, cx);
         window.focus(&self.editor_focus, cx);
     }
 

@@ -9,6 +9,8 @@ use gpui::{Context, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::{ClosedEditor, Selection, VerticalReveal};
 use crate::navigation::{Entry, Filter, Reason, Stacks};
@@ -194,7 +196,7 @@ impl Workbench {
         let anchor = if start == head { clamp(head) } else { clamp(start) };
         editor.set_selections(vec![Selection { anchor, head: clamp(head) }]);
         editor.reveal_range(clamp(head), clamp(head), VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(self.editors.active().expect("just selected"), "code.navigation");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.navigation", reveal: Reveal::Nothing }, cx);
         self.record_navigation(Some(Reason::Programmatic));
         self.editor_scrolled(cx);
     }

@@ -40,19 +40,22 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Windows console-subsystem helpers (Bun, Node, ripgrep) flash a terminal unless this flag is set.
-#[cfg(windows)]
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Hide the console window of a child process on Windows (no-op elsewhere).
-pub fn hide_console(command: &mut Command) {
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
 use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
+
+/// Stops a console child (Bun, ripgrep) of the GUI-subsystem app from opening a console window on Windows.
+pub fn hide_console(command: &mut Command) {
+    // CREATE_NO_WINDOW
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+/// The test's end of an `ExtensionHost::silent` socket.
+#[cfg(any(test, feature = "test-support"))]
+pub type SilentPeer = Stream;
 
 /// port/product.json's `nameLong`, the name every message shows (the app's product.rs reads the same overlay).
 pub fn product_name() -> &'static str {
@@ -281,8 +284,8 @@ impl ExtensionHost {
     }
 
     /// A host that never sends anything, over a socket pair whose other end is `peer`.
-    #[cfg(test)]
-    pub(crate) fn silent(inbox: Inbox) -> (Self, Stream) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn silent(inbox: Inbox) -> (Self, Stream) {
         let (stream, peer) = Stream::pair().unwrap();
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;

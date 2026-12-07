@@ -6,18 +6,90 @@ use serde_json::Value;
 #[cfg(test)]
 mod tests;
 
-/// One `$register*` call: its method names the kind, its arguments start with the handle and, for providers
-/// scored per model, the document selector.
+/// One `$register*` call decoded once by `register`, its fields named as in extHost.protocol.ts
+/// `MainThreadLanguageFeaturesShape`. A field the method does not carry keeps its default.
+#[derive(Default)]
 pub struct Registration {
     pub handle: u64,
     pub method: String,
-    pub args: Vec<Value>,
+    /// The document selector; null for `$registerNavigateTypeSupport`, which has none.
+    pub selector: Value,
+    /// The method's DTO after the selector: the metadata of code actions, paste, drop and signature help, the
+    /// legend of semantic tokens, the status of `$setLanguageStatus`.
+    pub metadata: Value,
+    /// `supportsResolve`, `supportsResolveDetails` (completions), `supportsResolveInitialValues` (rename).
+    pub supports_resolve: bool,
+    pub event_handle: Option<u64>,
+    /// `ExtensionIdentifier.value`, or the plain string of inline completions.
+    pub extension_id: String,
+    /// `displayName` of a formatter or a document symbol provider.
+    pub display_name: Option<String>,
+    /// Completion trigger characters, or the `autoFormatTriggerCharacters` of on-type formatting.
+    pub trigger_characters: Vec<String>,
+    /// `supportRanges` of `$registerRangeFormattingSupport`.
+    pub supports_ranges: bool,
+    /// `groupId` and `debounceDelayMs` of `$registerInlineCompletionsSupport`.
+    pub group_id: Option<String>,
+    pub debounce_delay_ms: Option<u64>,
     time: u64,
 }
 
 impl Registration {
-    pub fn selector(&self) -> &Value {
-        self.args.get(1).unwrap_or(&Value::Null)
+    /// Reads `args` at the positions extHost.protocol.ts gives `method`.
+    fn decode(method: &str, handle: u64, args: &[Value]) -> Self {
+        let arg = |index: usize| args.get(index).cloned().unwrap_or(Value::Null);
+        let flag = |index: usize| args.get(index) == Some(&Value::Bool(true));
+        let number = |index: usize| args.get(index).and_then(Value::as_u64);
+        let string = |index: usize| args.get(index).and_then(Value::as_str).map(str::to_owned);
+        let extension_id = |index: usize| args.get(index).and_then(|id| id["value"].as_str().or(id.as_str())).unwrap_or_default().to_owned();
+        let strings = |index: usize| args.get(index).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let mut registration = Registration { handle, method: method.to_owned(), selector: arg(1), ..Registration::default() };
+        match method {
+            "$registerNavigateTypeSupport" => {
+                registration.selector = Value::Null;
+                registration.supports_resolve = flag(1);
+            }
+            "$registerCompletionsProvider" => {
+                registration.trigger_characters = strings(2);
+                registration.supports_resolve = flag(3);
+            }
+            "$registerCodeActionSupport" => {
+                registration.metadata = arg(2);
+                registration.supports_resolve = flag(5);
+            }
+            "$registerPasteEditProvider" | "$registerDocumentOnDropEditProvider" | "$registerSignatureHelpProvider" | "$setLanguageStatus" => registration.metadata = arg(2),
+            "$registerDocumentSemanticTokensProvider" | "$registerDocumentRangeSemanticTokensProvider" => {
+                registration.metadata = arg(2);
+                registration.event_handle = number(3);
+            }
+            "$registerDocumentFormattingSupport" | "$registerRangeFormattingSupport" => {
+                registration.extension_id = extension_id(2);
+                registration.display_name = string(3);
+                registration.supports_ranges = method == "$registerRangeFormattingSupport" && flag(4);
+            }
+            "$registerOnTypeFormattingSupport" => {
+                registration.trigger_characters = strings(2);
+                registration.extension_id = extension_id(3);
+            }
+            "$registerRenameSupport" | "$registerDocumentLinkProvider" => registration.supports_resolve = flag(2),
+            "$registerInlayHintsProvider" => {
+                registration.supports_resolve = flag(2);
+                registration.event_handle = number(3);
+            }
+            "$registerCodeLensSupport" => registration.event_handle = number(2),
+            "$registerFoldingRangeProvider" => {
+                registration.extension_id = extension_id(2);
+                registration.event_handle = number(3);
+            }
+            "$registerDocumentSymbolProvider" => registration.display_name = string(2),
+            "$registerInlineCompletionsSupport" => {
+                registration.extension_id = extension_id(3);
+                registration.group_id = string(5);
+                registration.debounce_delay_ms = number(8);
+            }
+            _ => {}
+        }
+        registration
     }
 }
 
@@ -38,7 +110,7 @@ impl LanguageFeatures {
     pub fn register(&mut self, method: &str, args: Vec<Value>) {
         let Some(handle) = args.first().and_then(Value::as_u64) else { return };
         self.clock += 1;
-        self.registrations.push(Registration { handle, method: method.to_owned(), args, time: self.clock });
+        self.registrations.push(Registration { time: self.clock, ..Registration::decode(method, handle, &args) });
     }
 
     /// Removes the registration of `handle`; answers its method.
@@ -79,8 +151,8 @@ impl LanguageFeatures {
     fn scored(&self, method: &str, candidate: &Candidate) -> Vec<(u32, &Registration)> {
         let mut scored: Vec<(u32, &Registration)> = Vec::new();
         for registration in self.registrations.iter().filter(|registration| registration.method == method) {
-            let value = score(registration.selector(), candidate.uri, candidate.language, true);
-            if value > 0 && is_exclusive(registration.selector()) {
+            let value = score(&registration.selector, candidate.uri, candidate.language, true);
+            if value > 0 && is_exclusive(&registration.selector) {
                 return vec![(value, registration)];
             }
             if value > 0 {
@@ -88,7 +160,7 @@ impl LanguageFeatures {
             }
         }
         scored.sort_by(|(a_score, a), (b_score, b)| {
-            b_score.cmp(a_score).then(is_builtin(a.selector()).cmp(&is_builtin(b.selector()))).then(b.time.cmp(&a.time))
+            b_score.cmp(a_score).then(is_builtin(&a.selector).cmp(&is_builtin(&b.selector))).then(b.time.cmp(&a.time))
         });
         scored
     }

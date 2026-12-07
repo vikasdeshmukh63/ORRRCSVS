@@ -1303,7 +1303,7 @@ async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowCont
     loop {
         let primary = if use_trash { "Move to Trash" } else { "Delete" };
         let Ok((dirty, confirm_delete)) = workbench.update(cx, |workbench, _| {
-            let dirty = workbench.editors.editors.iter().filter(|editor| editor.is_dirty() && items.iter().any(|item| editor.document().path.starts_with(item))).count();
+            let dirty = workbench.editors.all_editors().filter(|editor| editor.is_dirty() && items.iter().any(|item| editor.document().path.starts_with(item))).count();
             (dirty, workbench.setting("explorer.confirmDelete") != json!(false))
         }) else {
             return;

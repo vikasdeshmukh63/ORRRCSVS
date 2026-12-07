@@ -7,7 +7,7 @@
 // Exits 1 and lists each file and endpoint when one is found.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { inertPackages, runtimeFiles, shippedBuiltins, shippedPackages } from './shipped-files.ts';
+import { inertPackages, portBuiltins, runtimeFiles, shippedBuiltins, shippedPackages } from './shipped-files.ts';
 
 // 1DS/OneCollector, Application Insights, Azure Monitor, the experimentation service (TAS), GitHub Copilot telemetry,
 // and an Application Insights connection string's ingestion endpoint. Bun's crash reporter (bun.report, in the bun
@@ -15,7 +15,7 @@ import { inertPackages, runtimeFiles, shippedBuiltins, shippedPackages } from '.
 const endpoints = /[a-z0-9.-]*events\.data\.microsoft\.com|vortex\.data\.microsoft\.com|dc\.services\.visualstudio\.com|dc\.applicationinsights\.[a-z.]+|[a-z0-9.-]*applicationinsights\.azure\.com|js\.monitor\.azure\.com|collector\.azure\.cn|[a-z0-9.-]*exp-tas\.com|copilot-telemetry\.githubusercontent\.com|IngestionEndpoint=[^;"']+/g;
 
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(process.env.HOME!, 'Developer/vscode-ref-1.148.0/extensions');
-const builtins = shippedBuiltins(extensionsDir);
+const builtins = [...shippedBuiltins(extensionsDir), ...portBuiltins(`${process.platform}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`)];
 const packages = shippedPackages(builtins);
 const files = ['native/target/release/vsrustium', 'out-exthost/bootstrap-exthost.js', ...[...builtins, ...packages].flatMap(runtimeFiles)];
 if (process.env.SELF_TEST) {

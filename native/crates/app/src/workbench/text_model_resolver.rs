@@ -115,6 +115,35 @@ mod tests {
         assert_eq!(text(&group, "file", "/path/file_resolver.txt"), None);
     }
 
+    // mainThreadDocuments.test.ts "max count", with the default 50: from 60 references the oldest 10 go.
+    #[test]
+    fn host_references_from_sixty_keep_the_newest_fifty() {
+        let opened = Instant::now();
+        let mut group = EditorGroup::default();
+        for index in 0..60 {
+            referenced(&mut group, document("file", &format!("/path/{index}.txt"), "text"), opened + std::time::Duration::from_millis(index));
+        }
+        group.release_models(opened + std::time::Duration::from_millis(60));
+        assert_eq!(group.models.len(), 50);
+        assert_eq!(text(&group, "file", "/path/9.txt"), None);
+        assert!(text(&group, "file", "/path/10.txt").is_some());
+    }
+
+    // mainThreadDocuments.test.ts "max size", with the default 80 MB.
+    #[test]
+    fn host_references_over_80_mb_drop_the_oldest() {
+        let opened = Instant::now();
+        let mut group = EditorGroup::default();
+        for (index, megabytes) in [6, 6, 70].into_iter().enumerate() {
+            referenced(&mut group, document("file", &format!("/path/{index}.txt"), "text"), opened + std::time::Duration::from_millis(index as u64));
+            group.models[index].text_model_mut().host_reference_length = megabytes * 1024 * 1024;
+        }
+        group.release_models(opened + std::time::Duration::from_millis(3));
+        assert_eq!(text(&group, "file", "/path/0.txt"), None);
+        assert_eq!(text(&group, "file", "/path/1.txt").as_deref(), Some("text"));
+        assert_eq!(text(&group, "file", "/path/2.txt").as_deref(), Some("text"));
+    }
+
     #[test]
     fn resolved_dirty_file_eventually_disposes() {
         let mut group = EditorGroup::default();

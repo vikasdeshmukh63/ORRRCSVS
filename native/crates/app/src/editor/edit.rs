@@ -4,12 +4,14 @@
 //! the host hears them in the document's EOL.
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use super::auto_indent::{AutoIndent, Model};
 use super::cursor::{self, Position, Selection};
 use super::word_operations::{self, AutoClosing, DeleteWordContext, WordClassifier, WordDelete, WordDeleteKind, WordNavigation};
-use super::edit_stack::{AppliedEdit, SingleModelEditStackElement, UndoElement};
-use super::{OpenEditor, anchor_select, clipboard, folding, indent_guides};
+use super::edit_stack::{AppliedEdit, ModelResource, SingleModelEditStackElement, UndoElement};
+use super::{OpenEditor, SharedModel, anchor_select, clipboard, folding, indent_guides};
 use crate::undo_redo::{Direction, Next};
 
 /// `EditOperationType`: what the last edit was, which decides where undo stops go.
@@ -80,8 +82,9 @@ pub struct ContentChange {
 }
 
 /// One model content change event, as `$acceptModelChanged` carries it.
-#[derive(Debug)]
 pub struct ContentChanged {
+    /// The model that changed (`IModelContentChangedEvent` of one `ITextModel`).
+    pub model: SharedModel,
     pub changes: Vec<ContentChange>,
     pub version_id: u32,
     pub is_undoing: bool,
@@ -834,7 +837,7 @@ impl OpenEditor {
         // cursor.ts: a model change the cursor did not make resets the previous edit type.
         self.text_model_mut().history.last_kind = EditKind::Other;
         self.after_text_change(selections);
-        ContentChanged { changes, version_id: self.text_model().version_id, is_undoing, is_redoing: !is_undoing, reason: EditReason::ApplyEdits, was_dirty }
+        ContentChanged { model: self.model.clone(), changes, version_id: self.text_model().version_id, is_undoing, is_redoing: !is_undoing, reason: EditReason::ApplyEdits, was_dirty }
     }
 
     /// The document as saving writes it: its EOL, in its encoding, with the BOM that encoding takes.
@@ -860,7 +863,7 @@ impl OpenEditor {
         };
         self.push_edit_operation(Vec::new(), version_id, selections, before_eol);
         self.seen_version = version_id;
-        Some(ContentChanged { changes: Vec::new(), version_id, is_undoing: false, is_redoing: false, reason: EditReason::EolChange, was_dirty })
+        Some(ContentChanged { model: self.model.clone(), changes: Vec::new(), version_id, is_undoing: false, is_redoing: false, reason: EditReason::EolChange, was_dirty })
     }
 
     pub fn mark_saved(&mut self) {
@@ -1103,7 +1106,7 @@ impl OpenEditor {
         self.push_edit_operation(edits, version_id, selections_before, eol);
         // Editing a preview editor pins it (editorGroupView.ts pins a preview editor once it is dirty).
         self.preview = false;
-        Some(ContentChanged { changes, version_id, is_undoing: false, is_redoing: false, reason, was_dirty })
+        Some(ContentChanged { model: self.model.clone(), changes, version_id, is_undoing: false, is_redoing: false, reason, was_dirty })
     }
 
     /// `EditStack.pushEditOperation`: the edits join the model's open element on the undo/redo service, or a new
@@ -1127,9 +1130,17 @@ impl OpenEditor {
             element.append(edits, eol, version_id, self.selections.clone());
             return;
         }
-        let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, eol_before, selections_before);
+        let mut element = SingleModelEditStackElement::new(Self::undo_resource(&service, key, &uri, &scheme, path), alternative_before, eol_before, selections_before);
         element.append(edits, eol, version_id, self.selections.clone());
         service.push(super::edit_stack::TYPING_LABEL.into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
+    }
+
+    /// The resource of the stack's last element when it is this model's, so the elements of a typing session share one.
+    fn undo_resource(service: &crate::undo_redo::UndoRedoService<UndoElement>, key: String, uri: &str, scheme: &str, path: PathBuf) -> Rc<ModelResource> {
+        match service.last_element(&key) {
+            Some(UndoElement::Model(last)) if last.resource.uri == uri => last.resource.clone(),
+            _ => ModelResource::new(key, scheme, path),
+        }
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do

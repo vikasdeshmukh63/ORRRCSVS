@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-// Fails when a path, a `path::Symbol` or a link cited in ARCHITECTURE.md, AGENTS.md, CONTRIBUTING.md or docs/ no longer
-// exists, and when the unsafe inventory of docs/memory-safety.md and the files that hold `unsafe` disagree.
+// Fails when a path, a `path::Symbol` or a link cited in ARCHITECTURE.md, AGENTS.md, CONTRIBUTING.md, GLOSSARY.md or
+// docs/ no longer exists, when the unsafe inventory of docs/memory-safety.md and the files that hold `unsafe` disagree,
+// and when a crate of native/crates has no row in the crate table of ARCHITECTURE.md.
 // Prints each dead reference as file:line and exits 1 if any. Run after moving code or editing the docs:
 //   bun port/tools/docs-check.ts [repo root]
 // A cited path starts at the repo root (`port/tools/bench`) or at a crate of native/crates (`app/src/main.rs`).
@@ -81,14 +82,28 @@ function checkUnsafeInventory() {
 	}
 }
 
+function checkCrateTable() {
+	const doc = 'ARCHITECTURE.md';
+	if (!existsSync(crates) || !existsSync(join(root, doc))) {
+		return;
+	}
+	const text = readFileSync(join(root, doc), 'utf8');
+	for (const entry of readdirSync(crates, { withFileTypes: true })) {
+		if (entry.isDirectory() && !text.includes(`| \`${entry.name}\` |`)) {
+			errors.add(`${doc}: the crate ${entry.name} has no row in the crate table`);
+		}
+	}
+}
+
 const docsDir = join(root, 'docs');
 const docs = existsSync(docsDir) ? (readdirSync(docsDir, { recursive: true }) as string[]).filter(name => name.endsWith('.md')).map(name => `docs/${name}`) : [];
-for (const doc of ['ARCHITECTURE.md', 'AGENTS.md', 'CONTRIBUTING.md', ...docs]) {
+for (const doc of ['ARCHITECTURE.md', 'AGENTS.md', 'CONTRIBUTING.md', 'GLOSSARY.md', ...docs]) {
 	if (existsSync(join(root, doc))) {
 		checkDoc(doc);
 	}
 }
 checkUnsafeInventory();
+checkCrateTable();
 for (const error of errors) {
 	console.log(error);
 }

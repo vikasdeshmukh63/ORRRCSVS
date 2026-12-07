@@ -16,6 +16,7 @@ use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task};
+use crate::workbench::editor_options::{INSERT_SPACES, TAB_SIZE};
 
 /// `TaskService.requestTrust`.
 const TRUST_MESSAGE: &str = "Listing and running tasks requires that some of the files in this workspace be executed as code.";
@@ -194,7 +195,7 @@ impl Workbench {
         let to_customize = Value::Object(to_customize);
         match file.config {
             None => {
-                let content = new_tasks_json(&to_customize, self.setting("editor.insertSpaces") == true, self.setting("editor.tabSize").as_u64().unwrap_or(4) as usize);
+                let content = new_tasks_json(&to_customize, self.setting(INSERT_SPACES.key) == true, self.setting(TAB_SIZE.key).as_u64().unwrap_or(4) as usize);
                 let parent = file.path.parent().expect("tasks.json is in a folder");
                 if let Err(error) = std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&file.path, content)) {
                     return self.notify_error(format!("Unable to write {}: {error}", file.path.display()));
@@ -264,7 +265,7 @@ impl Workbench {
     /// `_openEditorAtTask`: the entry found by its formatted text, its lines selected.
     fn open_tasks_json_at(&mut self, path: PathBuf, element: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let content = std::fs::read_to_string(&path).unwrap_or_default();
-        let selection = entry_selection(&content, element, self.setting("editor.tabSize").as_u64().unwrap_or(4) as usize);
+        let selection = entry_selection(&content, element, self.setting(TAB_SIZE.key).as_u64().unwrap_or(4) as usize);
         self.open_tasks_file(path, false, window, cx);
         let Some((start, end)) = selection else { return };
         let viewport = self.editors.viewport;

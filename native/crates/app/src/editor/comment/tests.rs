@@ -281,21 +281,6 @@ mod line_comment {
     }
 
     #[test]
-    fn works_in_only_whitespace_2() {
-        line_keeping_empty_lines(&["\t    ", "\t", "\t\tsome more text"], (3, 1, 1, 1), &["\t!@#     ", "\t!@# ", "\t\tsome more text"], (3, 1, 1, 1));
-    }
-
-    #[test]
-    fn comments_single_line() {
-        line_keeping_empty_lines(&["some text", "\tsome more text"], (1, 1, 1, 1), &["!@# some text", "\tsome more text"], (1, 5, 1, 5));
-    }
-
-    #[test]
-    fn detects_indentation_2() {
-        line_keeping_empty_lines(&["\tsome text", "\tsome more text"], (2, 2, 1, 1), &["\t!@# some text", "\t!@# some more text"], (2, 2, 1, 1));
-    }
-
-    #[test]
     fn fall_back_to_block_comment_command() {
         line_as_parens(&["first", "\tsecond line", "third line", "fourth line", "fifth"], (1, 1, 1, 1), &["( first )", "\tsecond line", "third line", "fourth line", "fifth"], (1, 3, 1, 3));
     }

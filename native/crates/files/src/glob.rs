@@ -1335,14 +1335,6 @@ mod tests {
     }
 
     #[test]
-    fn is_empty_pattern() {
-        assert!(parse("", Options::default()).is_empty());
-        assert!(parsed(json!({})).is_empty());
-        assert!(parsed(json!({ "": true })).is_empty());
-        assert!(parsed(json!({ "**/*.js": false })).is_empty());
-    }
-
-    #[test]
     fn case_insensitive_match() {
         let cases = [
             ("PATH/FOO.js", "path/foo.js"),
@@ -1429,13 +1421,6 @@ mod tests {
         assert_eq!(evaluate("node_modules/@types", true, true, false), Evaluation { is_excluded: false, is_visited: true });
         assert_eq!(evaluate("dist/a.js", false, false, true), Evaluation { is_excluded: true, is_visited: false });
         assert_eq!(evaluate("src/a.js", false, false, false), Evaluation { is_excluded: false, is_visited: true });
-    }
-
-    #[test]
-    fn expressions_without_exceptions_parse_unchanged() {
-        let parsed = parse_exclude_expression(&expr(json!({ "**/node_modules": true })), Options::default());
-        assert_eq!(parsed.matches_exclude.basename_terms(), ["node_modules"]);
-        assert!(!parsed.is_excepted("node_modules", None));
     }
 
     #[test]

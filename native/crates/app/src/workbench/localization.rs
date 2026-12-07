@@ -180,7 +180,7 @@ impl Workbench {
 
     /// `writeLocaleValue` into argv.json.
     fn write_locale(&self, locale: Option<&str>) -> std::io::Result<()> {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let home = crate::home_dir().unwrap_or_default();
         let argv_file = crate::output::log_levels::argv_file(&home);
         let configuration = self.settings.lock().unwrap().configuration.clone();
         crate::nls::write_argv_locale(&argv_file, locale, |content| config::service::formatting_options(content, &configuration, &argv_file))

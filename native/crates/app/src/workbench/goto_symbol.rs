@@ -14,6 +14,7 @@ use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position, utf16_column};
 use crate::language_features::Candidate;
 use crate::references_model::{Location, ReferencesModel};
+use crate::workbench::editor_options::DEFINITION_LINK_OPENS_IN_PEEK;
 
 /// A provider registry: its `$register*Support`, the host's `$provide*`, the model title and the messages.
 #[derive(Clone, Copy, PartialEq)]
@@ -224,7 +225,7 @@ impl Workbench {
     /// goToDefinitionAtPosition.ts `gotoDefinition`: the cursor moves to the clicked position, then a muted Go to
     /// Definition runs, in the peek with `editor.definitionLinkOpensInPeek` unless it opens to the side.
     pub(super) fn go_to_definition_at(&mut self, position: Position, open_to_side: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let open_in_peek = !open_to_side && self.setting("editor.definitionLinkOpensInPeek") == json!(true);
+        let open_in_peek = !open_to_side && self.active_editor_option(&DEFINITION_LINK_OPENS_IN_PEEK);
         self.editors.active_mut().expect("the link is in the active editor").move_to(position, false);
         let action = Action { id: "", kind: DEFINITION, open_to_side, open_in_peek, compact: false, mute_message: true };
         self.run_symbol_navigation(action, None, None, window, cx);
@@ -233,7 +234,7 @@ impl Workbench {
     /// inlayHintsLocations.ts `goToDefinitionWithLocation`: a muted Go to Definition anchored at the span's start,
     /// with the peek over the span, the cursor left where it is.
     pub(super) fn go_to_definition_with_location(&mut self, span: Range<Position>, open_to_side: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let open_in_peek = !open_to_side && self.setting("editor.definitionLinkOpensInPeek") == json!(true);
+        let open_in_peek = !open_to_side && self.active_editor_option(&DEFINITION_LINK_OPENS_IN_PEEK);
         let action = Action { id: "", kind: DEFINITION, open_to_side, open_in_peek, compact: false, mute_message: true };
         self.run_symbol_navigation(action, None, Some(span), window, cx);
     }

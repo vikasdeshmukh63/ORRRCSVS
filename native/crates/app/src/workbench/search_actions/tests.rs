@@ -83,6 +83,19 @@ fn find_in_files_searches_the_folder_with_the_options(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// queryBuilder.ts `commonQuery` with `onlyOpenEditors` takes the resources of `editorGroupsService.groups`, every
+/// group's: a file open only in another group is searched.
+#[gpui::test]
+fn only_open_editors_searches_a_file_open_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-other-group", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true, "onlyOpenEditors": true })], cx);
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// searchview.css: the message is inline text, each word at its exact width, so the link starts where the text ends.
 /// padding.css and fontRamp.css under modern UI: the count badge is 19px tall, 6px padding around label3 (10px) text.
 #[gpui::test]

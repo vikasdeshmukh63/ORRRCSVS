@@ -1,6 +1,7 @@
 name: CI
 
-# The repository checks and every crate's tests on macOS, Linux and Windows. Dispatch runs it on any branch.
+# The repository checks, every crate's tests and a smoke run of the app on macOS and Linux. Dispatch runs it on any branch.
+# A pull request that changes only documents runs `checks` alone (port/tools/ci-changes).
 # Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/studio --lane).
 on:
   push:
@@ -24,6 +25,24 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's checkout is its merge commit: the first parent is the base.
+          fetch-depth: 2
+      - id: paths
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            git diff --name-only HEAD^1 HEAD | port/tools/ci-changes
+          else
+            echo rust=true
+          fi | tee -a "$GITHUB_OUTPUT"
+
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -36,7 +55,7 @@ jobs:
         with:
           toolchain: stable
       - run: bun port/tools/ledger-check.ts
-      - run: bun test port/tools
+      - run: bun test port/tools port/extensions
       - run: bun port/tools/docs-check.ts
       - run: port/tools/check-licenses
       # native/deny.toml has the ignored advisories, each with its reason.
@@ -49,8 +68,11 @@ jobs:
   # clippy::undocumented_unsafe_blocks (native/Cargo.toml); every other clippy lint is off. The crates without unsafe
   # code forbid it, which the build itself checks (docs/memory-safety.md). Its own job: clippy's build shares nothing
   # with the test build, and inside the macOS test job it added 261 s to the run. Not expected red on any OS.
+  # macOS runs the smoke run here too: one macOS job fewer per run, as the account runs 5 at a time (port/notes.md "CI").
   safety:
-    name: SAFETY comments (${{ matrix.os }} ${{ matrix.arch }})
+    name: SAFETY comments${{ matrix.os == 'macos' && ' and smoke' || '' }} (${{ matrix.os }} ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -69,14 +91,51 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Cold, clippy took 626 s on macOS, as long as the warm test job; on Linux it stays off the critical path.
+      # macOS's cache holds the smoke build's dependencies too, under its own key.
       - uses: ./.github/actions/setup
         with:
+          rust-cache-job: ${{ matrix.os == 'macos' && 'safety-smoke' || '' }}
           save-rust-cache: ${{ matrix.os == 'macos' }}
       - working-directory: native
         run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
+      - id: build
+        if: matrix.os == 'macos' && !cancelled()
+        working-directory: native
+        run: cargo build -p app --locked
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: APP=native/target/debug/vsrustium VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
+
+  # The app itself, which no test starts: a window, the extension host, git and emmet active, an edit saved to disk.
+  # The dev build, from the test job's Rust cache: a release cache does not fit the 10 GB limit. Not expected red.
+  # macOS's smoke run is in the safety job.
+  smoke:
+    name: smoke (${{ matrix.os }} ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux arm64 is out: its build sometimes dies at quit with SIGSEGV (port/ledger.md M23).
+          - os: linux
+            arch: x64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          rust-cache-job: test
+          save-rust-cache: false
+      - working-directory: native
+        run: cargo build -p app --locked
+      - run: APP=native/target/debug/vsrustium VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
 
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -102,8 +161,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      # rustc's incremental state of the workspace crates, which rust-cache drops: app is one 316k-line crate and its
+      # rebuild is most of the job (port/notes.md "CI"). macOS only: the critical path, and the 10 GB cache limit.
+      - id: incremental
+        if: matrix.os == 'macos'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/target/debug/incremental
+          key: incremental-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: incremental-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/rust-toolchain.toml') }}-
       - name: cargo test
         working-directory: native
+        # Overrides rust-cache's CARGO_INCREMENTAL=0.
+        env:
+          CARGO_INCREMENTAL: ${{ matrix.os == 'macos' && '1' || '0' }}
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
         run: |
           test=(cargo test --workspace --locked --no-fail-fast)
@@ -112,3 +183,9 @@ jobs:
           else
             "${test[@]}"
           fi
+      # Before rust-cache's post step, which deletes the directory. A red test run still built it.
+      - if: matrix.os == 'macos' && !cancelled() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/target/debug/incremental
+          key: ${{ steps.incremental.outputs.cache-primary-key }}

@@ -576,7 +576,8 @@ impl Workbench {
     /// openWithEditorPicker.ts `doPick`: the text editor, then the resource's editors by rank, and the entry that
     /// picks a new default; `configure_default` is the picker that entry opens.
     /// fileCommands.ts `OPEN_WITH_EXPLORER_COMMAND_ID`: the picker marks the editor the resource shows in as active
-    /// (`findEditors(resource).at(0)`), and the pick opens the resource with that editor.
+    /// in the active group (openWithEditorPicker.ts `activeGroup.findEditors(resource).at(0)`), and the pick opens
+    /// the resource with that editor.
     pub(super) fn show_open_with_picker_for(&mut self, resource: &crate::diff_editor::Side, window: &mut Window, cx: &mut Context<Self>) {
         let uri = crate::editor::uri_value(&resource.scheme, &resource.path);
         let custom = self.webview_panels.panels.iter().find(|panel| panel.custom.as_ref().is_some_and(|custom| uri_parts(&custom.resource).is_ok_and(|(scheme, path)| scheme == resource.scheme && path == resource.path))).map(|panel| panel.view_type.clone());

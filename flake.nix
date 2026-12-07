@@ -6,33 +6,27 @@
   outputs =
     { nixpkgs, ... }:
     let
-      version = "1.148.0-insider";
-      releases = {
-        aarch64-linux = {
-          arch = "arm64";
-          hash = "sha256:8bdbed53d4f51e3b5d5c77f02dd1425a2ba6ea965cc0eb96ad20893507a0981b";
-        };
-        x86_64-linux = {
-          arch = "x64";
-          hash = "sha256:c1787fb34bd8caedbef3b175df33bf610ec0781bd9a03075892222cb1eeaed60";
-        };
+      release = builtins.fromJSON (builtins.readFile ./nix/release.json);
+      archs = {
+        aarch64-linux = "arm64";
+        x86_64-linux = "x64";
       };
       forAllSystems =
         f:
-        nixpkgs.lib.genAttrs (builtins.attrNames releases) (
-          system: f nixpkgs.legacyPackages.${system} releases.${system}
+        nixpkgs.lib.genAttrs (builtins.attrNames archs) (
+          system: f nixpkgs.legacyPackages.${system} archs.${system} release.hashes.${system}
         );
     in
     {
       packages = forAllSystems (
-        pkgs: release: {
+        pkgs: arch: hash: {
           default = pkgs.stdenv.mkDerivation {
             pname = "vsrustium";
-            inherit version;
+            inherit (release) version;
 
             src = pkgs.fetchurl {
-              url = "https://github.com/rokartur/vsrustium/releases/download/v${version}/VSRustium-${version}-linux-${release.arch}.tar.gz";
-              inherit (release) hash;
+              url = "https://github.com/rokartur/vsrustium/releases/download/v${release.version}/VSRustium-${release.version}-linux-${arch}.tar.gz";
+              inherit hash;
             };
 
             nativeBuildInputs = [
@@ -85,9 +79,9 @@
             meta = {
               description = "VS Code, rebuilt in Rust";
               homepage = "https://github.com/rokartur/vsrustium";
-              license = pkgs.lib.licenses.mit;
+              license = pkgs.lib.licenses.asl20;
               mainProgram = "vsrustium";
-              platforms = builtins.attrNames releases;
+              platforms = builtins.attrNames archs;
               sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
             };
           };

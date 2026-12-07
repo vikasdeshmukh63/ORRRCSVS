@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::host_requests::snippet_edits;
 use super::suggest_controller::TriggerOptions;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::snippet_session::{Inserted, SnippetSession, starts_after_edits};
 use crate::editor::{EditReason, OpenEditor, Position, Selection, end_of};
@@ -82,7 +84,7 @@ impl Workbench {
         if insert.undo_stop_after {
             editor.push_undo_stop();
         }
-        self.editor_edited(change, true, "snippet", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "snippet", reveal: Reveal::All }, cx);
     }
 
     fn move_snippet(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -101,9 +103,10 @@ impl Workbench {
         let selections = session.move_to(forward);
         editor.set_selections(selections);
         if change.is_some() {
-            self.editor_edited(change, true, "snippet", cx);
+            self.model_content_changed(change, Cursor { moved: true, source: "snippet", reveal: Reveal::All }, cx);
         } else {
-            self.cursors_changed(before, crate::editor::Reveal::All, "keyboard", cx);
+            let moved = editor.selections != before;
+            self.cursor_position_changed(Cursor { moved, source: "keyboard", reveal: Reveal::All }, cx);
         }
         self.snippet_state_changed(cx);
     }

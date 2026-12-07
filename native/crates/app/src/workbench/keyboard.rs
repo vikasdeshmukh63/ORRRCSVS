@@ -19,6 +19,7 @@ use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::keybindings::{self, Chord, Item, Resolution, Resolver};
 use crate::system_wide_keybindings::{HotKeys, SystemWide};
+use crate::workbench::editor_options::{COLUMN_SELECTION, FOLDING, MULTI_CURSOR_MODIFIER};
 
 /// The keybindings and the dispatch state of `AbstractKeybindingService`.
 pub struct Keybindings {
@@ -41,6 +42,9 @@ pub struct Keybindings {
     /// `_currentlyDispatchingCommandId`: the command a keybinding runs, while it runs.
     dispatching: Option<String>,
     hold_mode: Option<HoldMode>,
+    /// `_currentSingleModifier`: the modifier pressed alone once, waiting 300 ms for its second press.
+    single_modifier: Option<&'static str>,
+    single_modifier_clear: Option<Task<()>>,
 }
 
 /// keybindingService.ts `_keybindingHoldMode`: what to run when the held key goes up or the window loses focus.
@@ -51,7 +55,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false, dispatching: None, hold_mode: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -193,7 +197,11 @@ impl Workbench {
     /// `_doDispatch`: runs the command bound to the key and keeps the key from the focused element.
     pub(super) fn dispatch_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if self.keybindings.hold_mode.is_some() {
-            return;
+            // A lone modifier keystroke is that modifier's key up (see below), and every key up ends hold mode.
+            if !is_lone_modifier_up(keystroke) {
+                return;
+            }
+            self.reset_keybinding_hold_mode(cx);
         }
         let native_event = crate::keyboard_layout::current_key_event();
         if native_event.is_some() {
@@ -224,6 +232,9 @@ impl Workbench {
         }
         if chord.is_modifier_key() {
             self.log_keybinding("\\ Keyboard event cannot be dispatched in keydown phase.");
+            if is_lone_modifier_up(keystroke) {
+                self.single_modifier_dispatch(chord, window, cx);
+            }
             return;
         }
         let current: Vec<Chord> = self.keybindings.chords.iter().map(|(chord, _)| *chord).collect();
@@ -267,11 +278,21 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets; a sticky hover
+        // registers no key listener; QuickInputHoverDelegate turns hideOnKeyDown off.
+        if !self.finish_dispatch(resolution, chord, in_chord_mode, window, cx) && !self.hovers.stays_on_key_down() {
+            self.hide_hover_on_key_down(window, cx);
+        }
+    }
+
+    /// The end of `_doDispatch`: enters or continues multi-chord mode, runs the command found, or leaves multi-chord
+    /// mode when nothing is bound to the sequence; false when the key does none of these.
+    fn finish_dispatch(&mut self, resolution: Resolution, chord: Chord, in_chord_mode: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match resolution {
             Resolution::MoreChordsNeeded => {
                 cx.stop_propagation();
                 self.expect_another_chord(chord, window, cx);
-                self.log_keybinding(if current.is_empty() { "+ Entering multi-chord mode..." } else { "+ Continuing multi-chord mode..." });
+                self.log_keybinding(if in_chord_mode { "+ Continuing multi-chord mode..." } else { "+ Entering multi-chord mode..." });
             }
             Resolution::KbFound { command, args, bubble } if !command.is_empty() => {
                 if in_chord_mode {
@@ -295,11 +316,58 @@ impl Workbench {
                 self.leave_chord_mode(cx);
                 cx.stop_propagation();
             }
-            // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets; a sticky hover
-            // registers no key listener; QuickInputHoverDelegate turns hideOnKeyDown off.
-            _ if self.hovers.stays_on_key_down() => {}
-            _ => self.hide_hover_on_key_down(window, cx),
+            _ => return false,
         }
+        true
+    }
+
+    /// `_singleModifierDispatch` of a modifier key going up: the second press of the same modifier within 300 ms
+    /// dispatches its single modifier chord (`shift shift`).
+    fn single_modifier_dispatch(&mut self, chord: Chord, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modifier) = chord.single_modifier_dispatch() else { return };
+        let current = self.keybindings.single_modifier.take();
+        self.keybindings.single_modifier_clear = None;
+        let Some(current) = current else {
+            self.log_keybinding(&format!("+ Storing single modifier for possible chord {modifier}."));
+            self.keybindings.single_modifier = Some(modifier);
+            self.keybindings.single_modifier_clear = Some(cx.spawn(async move |workbench, cx| {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                let _ = workbench.update(cx, |workbench, _| {
+                    workbench.log_keybinding("+ Clearing single modifier due to 300ms elapsed.");
+                    workbench.keybindings.single_modifier = None;
+                });
+            }));
+            return;
+        };
+        if modifier != current {
+            self.log_keybinding(&format!("+ Clearing single modifier due to modifier mismatch: {current} {modifier}"));
+            return;
+        }
+        self.log_keybinding(&format!("/ Dispatching single modifier chord {modifier} {modifier}"));
+        let in_chord_mode = !self.keybindings.chords.is_empty();
+        let mut log = Vec::new();
+        let resolution = self.keybindings.resolver.resolve_dispatch(&self.key_context(window), &[modifier.to_string(), modifier.to_string()], &mut log);
+        for line in &log {
+            self.log_keybinding(line);
+        }
+        self.finish_dispatch(resolution, chord, in_chord_mode, window, cx);
+        // The keystroke is also the modifier's release, which the elements' `on_modifiers_changed` must still see:
+        // upstream's key up listener only prevents the default.
+        cx.propagate();
+    }
+
+    /// `_singleModifierDispatch` of any other key going up: a modifier waiting for its second press is dropped.
+    /// `_ignoreSingleModifiers` has no port: GPUI sends no lone modifier keystroke for a modifier held while another
+    /// key went down, so there is no release to ignore.
+    fn single_modifier_key_up(&mut self, keystroke: &Keystroke) {
+        // The modifier keys themselves come as the keystrokes of `single_modifier_dispatch`.
+        if is_lone_modifier_up(keystroke) {
+            return;
+        }
+        if self.keybindings.single_modifier.take().is_some() {
+            self.log_keybinding("+ Clearing single modifier due to other key up.");
+        }
+        self.keybindings.single_modifier_clear = None;
     }
 
     /// The browser's default action for Tab, after every element's keydown listener let it through.
@@ -333,6 +401,12 @@ impl Workbench {
         self.keybindings.hold_mode = Some(HoldMode { release, _blur: blur });
         self.log_keybinding(&format!("+ Enabled hold-mode for {command}."));
         true
+    }
+
+    /// keybindingService.ts's window `KEY_UP` listener.
+    pub(super) fn key_up(&mut self, event: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
+        self.reset_keybinding_hold_mode(cx);
+        self.single_modifier_key_up(&event.keystroke);
     }
 
     /// `_resetKeybindingHoldMode`, on every key up.
@@ -462,9 +536,9 @@ impl Workbench {
         // viewDescriptorService.ts `<view id>.active`: the Changes view has no `when`, so it is always active.
         context.insert("workbench.scm.active".into(), json!(true));
         context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));
-        context.insert("dirtyWorkingCopies".into(), json!(self.editors.editors.iter().any(|editor| editor.is_dirty())));
+        context.insert("dirtyWorkingCopies".into(), json!(self.editors.all_editors().any(|editor| editor.is_dirty())));
         // toggleMultiCursorModifier.ts `MultiCursorModifierContextKeyController`.
-        context.insert("multiCursorModifier".into(), json!(if self.multi_cursor_modifier_is_cmd() { "ctrlCmd" } else { "altKey" }));
+        context.insert("multiCursorModifier".into(), json!(if self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" { "ctrlCmd" } else { "altKey" }));
         self.word_wrap_context(&mut context);
         self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);
@@ -511,6 +585,8 @@ impl Workbench {
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
                 super::disassembly_view::DISASSEMBLY_SCHEME => "workbench.debug.disassemblyView",
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
+                // editor.contribution.ts: `TextResourceEditor` shows `UntitledTextEditorInput`.
+                "untitled" => "workbench.editors.textResourceEditor",
                 // textfiles.ts `TEXT_FILE_EDITOR_ID`.
                 _ => "workbench.editors.files.textFileEditor",
             };
@@ -559,8 +635,8 @@ impl Workbench {
             context.insert("selectionAnchorSet".into(), json!(editor.selection_anchor.is_some()));
             context.insert("emptyEditorHintActionsVisible".into(), json!(self.empty_editor_hint_actions_visible()));
             context.insert("editorTabMovesFocus".into(), json!(self.tab_focus_mode()));
-            context.insert("editorColumnSelection".into(), self.setting("editor.columnSelection"));
-            context.insert("foldingEnabled".into(), self.setting("editor.folding"));
+            context.insert("editorColumnSelection".into(), json!(self.editor_option(editor, &COLUMN_SELECTION)));
+            context.insert("foldingEnabled".into(), json!(self.editor_option(editor, &FOLDING)));
             // A custom editor diff has no code editor.
             if self.editors.active_diff().is_none_or(|diff| diff.custom.is_none()) {
                 context.insert("editorLangId".into(), json!(editor.document().language_id));
@@ -707,6 +783,12 @@ impl Workbench {
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
     }
+}
+
+/// GPUI reports a modifier key once, as a keystroke with no modifiers when it goes up with no other key pressed while
+/// it was down.
+fn is_lone_modifier_up(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") && keystroke.modifiers == gpui::Modifiers::default()
 }
 
 /// contextKeyService.ts `stringifyURIs`: a context value's URIs become their `toString()`, which `in` compares.

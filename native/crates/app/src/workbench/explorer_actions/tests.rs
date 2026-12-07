@@ -416,6 +416,30 @@ fn a_delete_confirmation_follows_the_dialog_style(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// fileActions.ts `deleteFiles` asks `workingCopyFileService.getDirty(resource)`, which no group limits: a file dirty
+/// only in another group gets the unsaved changes warning.
+#[gpui::test]
+fn deleting_a_file_dirty_in_another_group_warns_of_unsaved_changes(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("delete-dirty-other-group", cx);
+    let user = std::env::temp_dir().join(format!("code-gpui-delete-dirty-other-group-user-{}", std::process::id()));
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx));
+    });
+    cx.run_until_parked();
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    select(&workbench, &dir.join("a.txt"), cx);
+    run(&workbench, "deleteFile", cx);
+    let shown = workbench.read_with(cx, |workbench, _| workbench.dialogs.first().map(|shown| shown.dialog.message.clone()));
+    assert_eq!(shown.as_deref(), Some("You are deleting a.txt with unsaved changes. Do you want to continue?"));
+    std::fs::remove_dir_all(user).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// explorerViewer.ts `handleExternalDrop`: a folder dropped on a workspace folder can be added to the workspace.
 #[gpui::test]
 fn a_folder_dropped_on_the_root_is_added_to_the_workspace(cx: &mut TestAppContext) {

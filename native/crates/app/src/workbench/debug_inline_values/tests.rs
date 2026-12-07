@@ -115,6 +115,35 @@ fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The values of a file that leaves the active group go with the rest when the frame's file is no longer active,
+/// instead of staying stale in the other group's editor.
+#[gpui::test]
+fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vsrustium-inline-values-other-group-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.js");
+    std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
+    let (workbench, host, cx) = workbench(cx, &file);
+    workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().update_value("debug.inlineValues", Some(&json!("on")), config::service::Target::User, None, &[]).unwrap()));
+    let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus, Reveal::No, window, cx));
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4, "expensive": false }] }))], cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "a", "value": "1", "variablesReference": 0 }] }))], cx);
+    assert!(!shown(&workbench, cx).is_empty());
+
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    workbench.update(cx, |workbench, cx| workbench.update_debug_inline_values(cx));
+    cx.executor().advance_clock(REMOVE_DELAY);
+    cx.run_until_parked();
+    let left = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.model("file", &file).unwrap();
+        editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::DebugInlineValue).count()
+    });
+    assert_eq!(left, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `debug.inlineValues: auto` asks the providers only; a variable lookup takes the value from the scopes.
 #[gpui::test]
 fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {

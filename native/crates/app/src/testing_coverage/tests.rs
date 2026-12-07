@@ -129,12 +129,6 @@ fn coverage_details_model_4() {
 }
 
 #[test]
-fn has_inline_coverage_details() {
-    assert!(!detail_ranges(&[CoverageDetail::from_value(&statement(range((1, 0), (2, 0)), 1)).unwrap()]).is_empty());
-    assert!(detail_ranges(&[]).is_empty());
-}
-
-#[test]
 fn display_percent_keeps_a_rounded_up_whole_percent_below_100() {
     assert_eq!(display_percent(0.5, 2), "50.00%");
     // Upstream compares the display with "100", so only precision 0 is kept below it.

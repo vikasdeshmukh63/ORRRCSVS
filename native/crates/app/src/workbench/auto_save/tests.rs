@@ -145,3 +145,37 @@ fn toggling_auto_save_on_saves_the_dirty_models(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A dirty file whose only editor is in a group other than the active one still saves after the delay.
+#[gpui::test]
+fn an_edit_in_another_group_saves_after_the_delay(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 50 }"#);
+    type_text(&workbench, cx, "x");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.has_several_groups()));
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Turning auto save on saves a dirty file whose only editor is in a group other than the active one.
+#[gpui::test]
+fn toggling_auto_save_on_saves_a_dirty_file_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    type_text(&workbench, cx, "x");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+        _ = workbench.execute_command("workbench.action.toggleAutoSave", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -57,6 +57,10 @@ pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
     HostColorScheme { dark, high_contrast: false }
 }
 
+pub fn logo_image(look: &str, dark: bool) -> std::sync::Arc<gpui::Image> {
+    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, crate::app_icon::logo(look, dark).to_vec()))
+}
+
 /// themeConfiguration.ts `getColorThemeSettingId`: the setting that names the color theme for this host scheme.
 pub fn color_theme_setting_id(settings: &Settings, host: HostColorScheme) -> &'static str {
     let enabled = |key| settings.get_value(Some(key), &Default::default()) == Some(json!(true));
@@ -368,10 +372,14 @@ impl Workbench {
     pub fn sync_app_icon(&mut self) {
         let look = self.setting("window.appIcon");
         let bundled = crate::product::is_bundled(&self.app_root);
-        let image = crate::app_icon::image(look.as_str().unwrap_or("default"), self.host_colors.dark, bundled);
+        let look = look.as_str().unwrap_or("default");
+        let image = crate::app_icon::image(look, self.host_colors.dark, bundled);
         if image != self.app_icon {
             self.app_icon = image;
             crate::app_icon::set(image);
+        }
+        if self.app_logo.bytes() != crate::app_icon::logo(look, self.host_colors.dark) {
+            self.app_logo = logo_image(look, self.host_colors.dark);
         }
     }
 

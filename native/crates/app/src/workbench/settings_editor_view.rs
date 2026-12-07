@@ -1082,7 +1082,6 @@ impl Workbench {
         let editor = &self.settings_editor;
         let dragging = editor.split.as_ref().is_some_and(|split| split.dragged_sash().is_some());
         let separator = self.theme.color("settings.sashBorder").unwrap_or(transparent());
-        let hover = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         div()
             .id("settings-sash")
             .debug_selector(|| "settings-sash".into())
@@ -1093,7 +1092,7 @@ impl Workbench {
             .w(px(SASH_SIZE))
             .cursor(gpui::CursorStyle::ResizeColumn)
             .child(div().absolute().top_0().bottom_0().left(px(SASH_SIZE / 2.)).w(px(1.)).bg(separator))
-            .when(editor.sash_hovered || dragging, |sash| sash.bg(hover))
+            .children(self.sash_highlight("settings-sash", editor.sash_hovered || dragging, div().absolute().inset_0()))
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
                 let delay = workbench.sash_hover_delay();
                 let editor = &mut workbench.settings_editor;

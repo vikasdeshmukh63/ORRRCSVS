@@ -441,6 +441,11 @@ impl Workbench {
         }));
     }
 
+    /// debugModel.ts `Breakpoint.verified`'s `textFileService.isDirty(uri)`: the file's model in any group is dirty.
+    pub(super) fn breakpoint_file_is_dirty(&self, breakpoint: &crate::debug::Breakpoint) -> bool {
+        self.editors.all_editors().any(|editor| editor.document().uri_string() == breakpoint.uri_string() && editor.is_dirty())
+    }
+
     /// The focused session's debugger's `strings.unverifiedBreakpoints` while breakpoints are active and an enabled
     /// breakpoint in one of its languages is unverified.
     fn unverified_breakpoints_message(&self) -> Option<String> {
@@ -451,7 +456,7 @@ impl Workbench {
         let debugger = self.debug.debugger(self.debug.focused_session()?.configuration["type"].as_str()?)?;
         let message = debugger.contribution["strings"]["unverifiedBreakpoints"].as_str()?;
         let unverified = model.breakpoints.iter().any(|breakpoint| {
-            let dirty = self.editors.editors.iter().chain(&self.editors.models).any(|editor| editor.document().uri_string() == breakpoint.uri_string() && editor.is_dirty());
+            let dirty = self.breakpoint_file_is_dirty(breakpoint);
             let path = crate::editor_history::file_path(&breakpoint.uri_string());
             let language = path.and_then(|path| self.languages.guess_language(&path, "").map(str::to_owned));
             breakpoint.base.enabled && !breakpoint.verified(dirty) && language.is_some_and(|language| debugger.interested_in_language(&language))
@@ -519,6 +524,11 @@ impl Workbench {
 
     /// `name: value` of a variable, watch or REPL result row; a lazy row's button sits between them.
     pub(super) fn expression_label(&self, variable: &Variable, highlights: &[std::ops::Range<usize>], lazy_button: Option<gpui::AnyElement>) -> Div {
+        self.expression_label_in(variable, highlights, lazy_button, None)
+    }
+
+    /// `expression_label` whose name and value take part in `selectable`'s text selection.
+    pub(super) fn expression_label_in(&self, variable: &Variable, highlights: &[std::ops::Range<usize>], lazy_button: Option<gpui::AnyElement>, selectable: Option<super::text_selection::TextSurface>) -> Div {
         let mut label = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
         if !variable.name.is_empty() {
             // debugExpressionRenderer.ts `renderVariable`: the name label is `name =`; debug.contribution.css puts the value 6px after it.
@@ -532,9 +542,16 @@ impl Workbench {
             let color = self.color("list.highlightForeground");
             let byte = |chars: usize| name.char_indices().nth(chars).map_or(name.len(), |(byte, _)| byte);
             let styles: Vec<_> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), gpui::HighlightStyle { color: Some(color.into()), ..Default::default() })).collect();
-            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(gpui::StyledText::new(name).with_highlights(styles)));
+            let name = gpui::SharedString::from(name);
+            let text = gpui::StyledText::new(name.clone()).with_highlights(styles);
+            let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), name, "\n"));
+            label = label.child(div().relative().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).children(selection).child(text));
         }
-        label.children(lazy_button).child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
+        let value = gpui::SharedString::from(variable.value.clone());
+        let text = gpui::StyledText::new(value.clone());
+        let separator = if variable.name.is_empty() { "\n" } else { "" };
+        let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), value, separator));
+        label.children(lazy_button).child(div().relative().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().children(selection).child(text))
     }
 
     /// baseDebugView.ts `lazyButton`: `$(eye)` 3px after the name, debug.contribution.css's 5px corners and
@@ -865,7 +882,7 @@ impl Workbench {
         }
         for breakpoint in &model.breakpoints {
             let id = breakpoint.id().to_owned();
-            let dirty = self.editors.editors.iter().chain(&self.editors.models).any(|editor| editor.document().uri_string() == breakpoint.uri_string() && editor.is_dirty());
+            let dirty = self.breakpoint_file_is_dirty(breakpoint);
             let (icon, _) = super::breakpoint_widget::breakpoint_icon(breakpoint, model, debug_active, dirty);
             let path = crate::uri::json_fs_path(&breakpoint.uri);
             let name = path.rsplit(std::path::is_separator).next().unwrap_or_default().to_owned();

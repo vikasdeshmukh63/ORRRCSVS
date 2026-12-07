@@ -23,6 +23,21 @@ export function shippedBuiltins(extensionsDir: string): string[] {
 		.sort();
 }
 
+/**
+ * The port's built-ins (port/notes.md "Built-in extensions"): its own in port/extensions, then port/product.json
+ * `portBuiltInExtensions` fetched for `target` (VS Code's target platform name, darwin-arm64) into native/target.
+ */
+export function portBuiltins(target: string): string[] {
+	const root = join(import.meta.dir, '../..');
+	const fetched = join(root, `native/target/builtInExtensions-${target}`);
+	const fetch = Bun.spawnSync([join(root, 'port/tools/fetch-builtin-extensions'), fetched, target], { stdout: 'inherit', stderr: 'inherit' });
+	if (!fetch.success) {
+		throw new Error(`port/tools/fetch-builtin-extensions exited ${fetch.exitCode}`);
+	}
+	const names: string[] = JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8')).portBuiltInExtensions.map((extension: { name: string }) => extension.name);
+	return [...shippedBuiltins(join(root, 'port/extensions')), ...names.map(name => join(fetched, name))];
+}
+
 /** Package folders (real paths) each built-in extension resolves through its dependencies, the inert ones left out. */
 export function shippedPackages(extensionDirs: string[]): Set<string> {
 	const packages = new Set<string>();

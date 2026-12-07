@@ -23,6 +23,7 @@ use crate::main_thread_status_bar::StatusEntry;
 use crate::markers::{ERROR, ReadOptions, WARNING};
 use crate::notifications::Severity;
 use crate::quick_input::{Button, Event, Item, Kind, QuickInput};
+use crate::workbench::editor_options::{ACCESSIBILITY_PAGE_SIZE, ACCESSIBILITY_SUPPORT, ARIA_LABEL};
 
 const SCREEN_READER_STATUS_ID: &str = "status.editor.screenReaderMode";
 /// Signals played as a user gesture by default (`userGestureSignals` of commands.ts).
@@ -125,7 +126,7 @@ impl Workbench {
 
     /// `isScreenReaderOptimized`: `editor.accessibilitySupport` on, or auto with a screen reader attached.
     pub(crate) fn is_screen_reader_optimized(&self) -> bool {
-        match self.setting("editor.accessibilitySupport").as_str() {
+        match self.setting(ACCESSIBILITY_SUPPORT.key).as_str() {
             Some("on") => true,
             Some("off") => false,
             _ => self.accessibility.screen_reader_attached,
@@ -171,7 +172,7 @@ impl Workbench {
     /// accessibilityStatus.ts `onScreenReaderModeChange`: the prompt once per window with `auto`, and the status entry.
     fn screen_reader_mode_changed(&mut self, cx: &mut Context<Self>) {
         let optimized = self.is_screen_reader_optimized();
-        if optimized && self.setting("editor.accessibilitySupport") == json!("auto") && !self.accessibility.prompted {
+        if optimized && self.setting(ACCESSIBILITY_SUPPORT.key) == json!("auto") && !self.accessibility.prompted {
             self.accessibility.prompted = true;
             self.show_screen_reader_notification(cx);
         }
@@ -524,15 +525,15 @@ impl Workbench {
     /// selection as text runs with the selection on them (`SimplePagedScreenReaderStrategy`), computed only while a
     /// screen reader reads the tree.
     pub(super) fn editor_accessibility<E: StatefulInteractiveElement>(&self, element: E, editor: &OpenEditor, window: &Window) -> E {
-        let label = match self.setting("editor.accessibilitySupport").as_str() {
-            Some("off") => "The editor is not accessible at this time. To enable screen reader optimized mode, use ⇧⌥F1".to_owned(),
-            _ => self.setting("editor.ariaLabel").as_str().unwrap_or("Editor content").to_owned(),
+        let label = match self.editor_option(editor, &ACCESSIBILITY_SUPPORT) {
+            "off" => "The editor is not accessible at this time. To enable screen reader optimized mode, use ⇧⌥F1".to_owned(),
+            _ => self.editor_option(editor, &ARIA_LABEL),
         };
         let element = element.role(Role::MultilineTextInput).aria_label(label);
         if !window.is_a11y_active() {
             return element;
         }
-        let page_size = self.setting("editor.accessibilityPageSize").as_u64().unwrap_or(500).max(1) as usize;
+        let page_size = self.editor_option(editor, &ACCESSIBILITY_PAGE_SIZE);
         let page = screen_reader_page(&editor.document().lines, editor.selections[0].anchor, editor.selections[0].head, page_size);
         element.a11y_synthetic_children(move |builder| page.build(builder))
     }

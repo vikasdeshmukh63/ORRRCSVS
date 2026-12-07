@@ -599,7 +599,7 @@ impl Workbench {
     /// the position, the session kept for the resolve commands.
     fn api_prepare_hierarchy(&mut self, kind: HierarchyKind, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let Some((scheme, path)) = args.first().and_then(|uri| super::host_requests::uri_parts(uri).ok()) else { return Outcome::error("Illegal argument") };
-        let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().is(scheme, &path)) else { return Outcome::error("Illegal argument") };
+        let Some(editor) = self.editors.model(scheme, &path) else { return Outcome::error("Illegal argument") };
         let Some(handle) = self.hierarchy_provider(kind, editor) else { return Outcome::Ready(Ok(json!([]))) };
         let call = self.host.call_cancellable("ExtHostLanguageFeatures", spec(kind).prepare, vec![json!(handle), editor.document().uri(), args.get(1).cloned().unwrap_or_default()]);
         let (sender, receiver) = futures::channel::oneshot::channel();

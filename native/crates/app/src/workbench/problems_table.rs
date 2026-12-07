@@ -180,9 +180,8 @@ impl Workbench {
     fn problems_column_sash(&self, index: usize, x: f32, state: SashState, border: Rgba, cx: &mut Context<Self>) -> AnyElement {
         let table = &self.problems.table_view;
         let active = table.sash_hovered == Some(index) || table.columns.dragged_sash() == Some(index);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
-        let line = |color: Rgba| div().absolute().left(px(SASH_SIZE / 2.)).top(px(HEADER_HEIGHT)).bottom_0().w(px(1.)).bg(color);
-        let sash = div().id(("problems-column-sash", index)).absolute().top_0().bottom_0().left(px(x - SASH_SIZE / 2.)).w(px(SASH_SIZE)).child(line(border)).when(active, |sash| sash.child(line(hover_border)));
+        let line = || div().absolute().left(px(SASH_SIZE / 2.)).top(px(HEADER_HEIGHT)).bottom_0().w(px(1.));
+        let sash = div().id(("problems-column-sash", index)).absolute().top_0().bottom_0().left(px(x - SASH_SIZE / 2.)).w(px(SASH_SIZE)).child(line().bg(border)).children(self.sash_highlight(("problems-column-sash", index), active, line()));
         if state == SashState::Disabled {
             return sash.into_any_element();
         }

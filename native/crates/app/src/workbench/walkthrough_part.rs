@@ -18,6 +18,7 @@ use crate::commands::Outcome;
 use crate::editor::view_state::ViewStates;
 use crate::editor::{OpenEditor, TextDocument};
 use crate::markdown::{Block, Inline, MarkdownString};
+use crate::workbench::editor_options::{FONT_SIZE, MULTI_CURSOR_MODIFIER};
 
 #[cfg(test)]
 mod tests;
@@ -203,7 +204,7 @@ impl Workbench {
 
     /// walkThroughPart.ts `getArrowScrollHeight`.
     fn playground_arrow_scroll_height(&self) -> f32 {
-        let font_size = self.setting("editor.fontSize").as_f64().filter(|size| *size >= 1.).unwrap_or(12.) as f32;
+        let font_size = self.setting(FONT_SIZE.key).as_f64().filter(|size| *size >= 1.).unwrap_or(12.) as f32;
         3. * font_size
     }
 
@@ -222,7 +223,7 @@ impl Workbench {
         }
         let text = &expanded.as_ref().expect("set above").1;
         // walkThroughPart.ts `multiCursorModifier`: `UILabelProvider.modifierLabels[OS]` of the add-cursor modifier.
-        let modifier = match self.setting("editor.multiCursorModifier") == json!("ctrlCmd") {
+        let modifier = match self.setting(MULTI_CURSOR_MODIFIER.key) == json!("ctrlCmd") {
             true => "\u{2318}",
             false => "\u{2325}",
         };

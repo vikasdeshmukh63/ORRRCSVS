@@ -164,6 +164,15 @@ fn the_custom_menu_bar_visibility_defaults_to_classic() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_dock_menu_has_only_new_window() {
+    let items = dock_menu();
+    let [MenuItem::Action { name, action, .. }] = items.as_slice() else { panic!("one action item, as menubar.ts install") };
+    assert_eq!(name.as_ref(), "New Window");
+    assert!(action.partial_eq(&RunMenuCommand { id: "workbench.action.newWindow".into() }));
+}
+
 /// menubarControl.ts `insertActionsBefore`: Windows' Help menu has the update item and a separator before About.
 #[gpui::test]
 fn the_custom_help_menu_shows_the_update_state_before_about(cx: &mut TestAppContext) {

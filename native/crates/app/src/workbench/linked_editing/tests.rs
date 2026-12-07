@@ -136,3 +136,19 @@ fn escape_ends_linked_editing(cx: &mut TestAppContext) {
     type_text(&workbench, cx, "x");
     assert_eq!(text(&workbench, cx), "<dxiv></div>");
 }
+
+/// linkedEditing.ts `_executeLinkedEditingProvider` takes the model from `modelService.getModel(resource)`: a file
+/// shown only in another group asks the provider of its language first.
+#[gpui::test]
+fn execute_asks_the_language_provider_of_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    answer_ranges(&receiver, json!([]), cx);
+    workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(4), json!("plaintext")]));
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    receiver.try_iter().for_each(drop);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().find(|editor| editor.document().scheme == "file").unwrap().document().uri());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_executeLinkedEditingProvider", vec![uri, json!({ "lineNumber": 1, "column": 3 })], window, cx)));
+    cx.run_until_parked();
+    let first = receiver.try_iter().find(|message| message.method == "$provideLinkedEditingRanges" && message.args[1]["scheme"] == "file").map(|message| message.args[0].clone());
+    assert_eq!(first, Some(json!(4)));
+}

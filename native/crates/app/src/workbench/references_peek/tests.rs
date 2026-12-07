@@ -112,10 +112,42 @@ fn the_preview_is_a_text_editor_of_the_host(cx: &mut TestAppContext) {
     run(&workbench, cx, "togglePeekWidgetFocus");
     assert!(deltas(&receiver).iter().any(|delta| delta["newActiveEditor"] == json!(preview)));
     let selection = json!([{ "selectionStartLineNumber": 1, "selectionStartColumn": 2, "positionLineNumber": 1, "positionColumn": 2 }]);
-    workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetSelections", &[json!(preview), selection], window, cx)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", "$trySetSelections", &[json!(preview), selection], window, cx)).unwrap();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.peek_editor(crate::editor::PeekOwner::References).unwrap().selection().head, Position::new(0, 1)));
 
     run(&workbench, cx, "closeReferenceSearch");
     let closed = deltas(&receiver);
     assert!(closed.iter().any(|delta| delta["removedEditors"] == json!([preview]) && delta["newActiveEditor"] == json!(pane)));
+}
+
+/// referencesModel.ts `FileReferences.resolve` asks `ITextModelService` for the model, which holds it while any group
+/// shows it: a peek previews a file shown only in another group from its open model, edits included.
+#[gpui::test]
+fn the_preview_of_a_file_in_another_group_is_its_open_model(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx, "peek-other-group", "foo\n");
+    run(&workbench, cx, "cursorEnd");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("type", vec![json!({ "text": "bar" })], window, cx));
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    let uri = crate::editor::uri_string("file", &dir.join("a.txt"));
+    let previewed = workbench.read_with(cx, |workbench, _| match workbench.peek_document(&uri, &[]) {
+        Some(crate::workbench::peek_view::PeekDocument::Open(document)) => Some(document.lines[0].clone()),
+        _ => None,
+    });
+    assert_eq!(previewed.as_deref(), Some("foobar"));
+}
+
+/// peekView.ts `PeekViewWidget.dispose` removes its zone from the editor it lives in, whichever group shows it: a peek
+/// closed from another group leaves no empty zone behind.
+#[gpui::test]
+fn closing_a_peek_from_another_group_removes_its_zone(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "peek-close-other-group", "foo\nbar foo\nfoo\n");
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 2, 5, 8), link(&dir, 3, 1, 4)]), cx);
+    let peek_editor = workbench.read_with(cx, |workbench, _| workbench.references_peek.widget.as_ref().unwrap().layout.model_id);
+    workbench.update_in(cx, |workbench, window, cx| workbench.peek_reference_selected(1, Selected::Side, window, cx));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.references_peek.widget.is_some()), "the peek stays open in the first group");
+    run(&workbench, cx, "closeReferenceSearch");
+    let zones = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().find(|editor| editor.model_id == peek_editor).unwrap().view_zones.len());
+    assert_eq!(zones, 0);
 }

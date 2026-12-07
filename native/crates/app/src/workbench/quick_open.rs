@@ -13,6 +13,8 @@ use storage::Storage;
 
 use super::Workbench;
 use super::quick_access::Accept;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::anything_quick_access::{self, FileEntry, FilePick, TextRange};
 use crate::editor::{Position, Selection, VerticalReveal};
 use crate::editor_history::{EditorHistory, HISTORY_STORAGE_KEY};
@@ -34,7 +36,10 @@ pub struct FilePickState {
     pub last_range: Option<TextRange>,
     scorer_cache: FuzzyScorerCache,
     /// The workspace files; `None` while the search loads them.
-    files: Option<Vec<FileEntry>>,
+    files: Option<Arc<Vec<FileEntry>>>,
+    /// The file picks of a filter and the history picks they leave out, scored in the background.
+    file_results: Option<(String, Vec<PathBuf>, Vec<FilePick>)>,
+    _scoring: Option<Task<()>>,
     merge_delay_passed: bool,
     cancellation: Arc<Cancellation>,
     _load: Task<()>,
@@ -171,9 +176,21 @@ impl Workbench {
 
         let query = fuzzy_scorer::prepare_query(&filter);
         let history = anything_quick_access::editor_history_picks(&self.quick_access.editor_history.entries, &query, workspace.as_ref(), include_history, sort_by_recency, &mut state.scorer_cache);
+        let history_paths: Vec<PathBuf> = history.iter().map(|pick| pick.path.clone()).collect();
         let files = match &state.files {
             _ if query.piece.normalized.is_empty() => Some(Vec::new()),
-            Some(files) => Some(anything_quick_access::file_picks(files, &query, &history, workspace.as_ref(), &home, &mut state.scorer_cache)),
+            Some(files) => match &state.file_results {
+                Some((scored_filter, scored_history, picks)) if *scored_filter == filter && *scored_history == history_paths => Some(picks.clone()),
+                // Scoring a large workspace takes longer than a frame; the shown picks stay until it ends.
+                _ => {
+                    let (files, history) = (files.clone(), history.clone());
+                    state._scoring = Some(cx.spawn_in(window, async move |workbench, cx| {
+                        let picks = cx.background_spawn(async move { anything_quick_access::file_picks(&files, &query, &history, workspace.as_ref(), &home, &mut FuzzyScorerCache::default()) }).await;
+                        let _ = workbench.update_in(cx, |workbench, window, cx| workbench.file_picks_scored(id, (filter, history_paths, picks), window, cx));
+                    }));
+                    return None;
+                }
+            },
             None => None,
         };
         // applyFastAndSlowPicks: history picks alone show once the merge delay passed, and not when empty.
@@ -295,17 +312,30 @@ impl Workbench {
             last_range: None,
             scorer_cache: FuzzyScorerCache::default(),
             files: None,
+            file_results: None,
+            _scoring: None,
             merge_delay_passed: false,
             cancellation,
             _load: load,
         }
     }
 
+    /// The file picks of a filter, scored off the main thread: the picker's picks update with them.
+    fn file_picks_scored(&mut self, id: i64, results: (String, Vec<PathBuf>, Vec<FilePick>), window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.quick_access.files.as_mut().filter(|state| state.input == id) else { return };
+        state.file_results = Some(results);
+        // The value did not change; a cleared last filter keeps the `:line` check in file_picks from skipping the update.
+        state.last_filter = None;
+        self.update_quick_access_picks(id, window, cx);
+        self.flush_quick_input_events(window, cx);
+        cx.notify();
+    }
+
     /// The merge delay passed (`None`) or the file list loaded: the picker's picks update.
     fn file_query_cache_progress(&mut self, id: i64, files: Option<Vec<FileEntry>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.quick_access.files.as_mut().filter(|state| state.input == id) else { return };
         match files {
-            Some(files) => state.files = Some(files),
+            Some(files) => state.files = Some(Arc::new(files)),
             None => state.merge_delay_passed = true,
         }
         // The value did not change; a cleared last filter keeps the `:line` check in file_picks from skipping the update.
@@ -355,7 +385,7 @@ impl Workbench {
         if !before_layout {
             editor.reveal_range(selection.start(), selection.end(), reveal, viewport);
         }
-        self.host.send_selection(editor, "code.navigation");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.navigation", reveal: Reveal::Nothing }, cx);
         if before_layout {
             self.editors.reveal_after_layout = Some(selection.start());
         }

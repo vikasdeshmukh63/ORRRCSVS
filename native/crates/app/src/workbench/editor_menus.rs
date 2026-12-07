@@ -8,10 +8,13 @@ use gpui::{Bounds, Context, Div, Pixels, Point, Rgba, Size, Stateful, Window, ca
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::minimap::{MinimapSide, MinimapSize};
 use crate::editor::{Position, column_at_visible};
 use crate::menus::{MenuAction, MenuId};
+use crate::workbench::editor_options::CONTEXTMENU;
 
 impl Workbench {
     pub(super) fn register_editor_menu_commands(&mut self) {
@@ -152,7 +155,7 @@ impl Workbench {
         let position = Position::new(line, column_at_visible(&editor.document().lines[line], visible, editor.document().indentation.tab_size));
         if !editor.selections.iter().any(|selection| selection.start() <= position && position <= selection.end()) {
             editor.move_to(position, false);
-            self.editor_edited(None, true, "mouse", cx);
+            self.model_content_changed(None, Cursor { moved: true, source: "mouse", reveal: Reveal::All }, cx);
         }
         let uri = document_uri(self.editors.active().expect("checked above"));
         let context = self.key_context(window);
@@ -162,7 +165,8 @@ impl Workbench {
     /// `ShowContextMenu` (Shift+F10): `MenuId.EditorContext` below the cursor, which stays where it is; not with
     /// `editor.contextmenu` off.
     pub(super) fn show_editor_context_menu_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setting("editor.contextmenu") == json!(false) {
+        let Some(editor) = self.editors.active() else { return };
+        if !self.editor_option(editor, &CONTEXTMENU) {
             return;
         }
         let Some(anchor) = self.cursor_anchor(window) else { return };
@@ -181,7 +185,8 @@ impl Workbench {
         if on_line_numbers && !touched {
             let before = editor.selections.clone();
             editor.set_selections(vec![crate::editor::Selection { anchor: Position::new(line, 0), head: line_end }]);
-            self.cursors_changed(before, crate::editor::Reveal::Nothing, "api", cx);
+            let moved = editor.selections != before;
+            self.cursor_position_changed(Cursor { moved, source: "api", reveal: Reveal::Nothing }, cx);
         }
         let editor = self.editors.active().expect("checked above");
         let mut context = self.key_context(window);
@@ -226,7 +231,7 @@ impl Workbench {
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each
     /// writing its setting; all but Minimap are disabled while the minimap is off. Focus comes back to the editor.
     pub(super) fn show_scrollbar_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.minimap_settings();
+        let settings = self.minimap_settings(self.editors.active().expect("the scrollbar shows only with an editor open"));
         // diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in both sides.
         let enabled = settings.enabled && self.editors.active_diff().is_none();
         let render_characters = settings.layout.render_characters;

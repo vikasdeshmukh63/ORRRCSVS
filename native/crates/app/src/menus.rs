@@ -165,6 +165,8 @@ pub enum MenuId {
     DebugVariablesContext,
     /// `MenuId.DebugWatchContext`: a Watch row's context menu.
     DebugWatchContext,
+    /// `MenuId.DebugConsoleContext`: a Debug Console row's context menu.
+    DebugConsoleContext,
     /// `MenuId.DebugHoverContext`: a debug hover tree row's context menu.
     DebugHoverContext,
     /// `MenuId.DebugToolBar`: the floating debug toolbar's actions.
@@ -571,6 +573,13 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.downloadSpecificVersion", "Download Specific Version VSIX...", "", 2., Some("!extensionDisallowInstall && isGalleryExtension"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.removeExtensionFromWorkspaceRecommendations", "Remove from Workspace Recommendations", "3_recommendations", 2., Some("workbenchState != 'empty' && !isBuiltinExtension && isExtensionWorkspaceRecommended"), None),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.selectandstart", "Start Additional Session", "", 10., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && (config.debug.toolBarLocation == 'docked' || config.debug.hideLauncherWhileDebugging)"), None),
+    // repl.ts's actions in `MenuId.DebugConsoleContext`.
+    (MenuId::DebugConsoleContext, None, "debug.replCopy", "Copy", "2_cutcopypaste", 10., None, None),
+    (MenuId::DebugConsoleContext, None, "workbench.debug.action.copyAll", "Copy All", "2_cutcopypaste", 20., None, None),
+    (MenuId::DebugConsoleContext, None, "debug.replPaste", "Paste", "2_cutcopypaste", 30., None, Some("debugState != 'inactive'")),
+    (MenuId::DebugConsoleContext, None, "debug.collapseRepl", "Collapse All", "z_commands", 10., None, None),
+    (MenuId::DebugConsoleContext, None, "workbench.debug.panel.action.clearReplAction", "Clear Console", "z_commands", 20., None, None),
+    (MenuId::DebugConsoleContext, None, "repl.action.find", "Debug Console: Focus Find", "z_commands", 25., None, None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
     (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.viewMemory", "View Binary Data", "inline", 15., Some("canViewMemory"), Some("inDebugMode")),
     (MenuId::DebugHoverContext, None, "workbench.debug.viewlet.action.viewMemory", "View Binary Data", "inline", 15., Some("canViewMemory"), Some("inDebugMode")),

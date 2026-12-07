@@ -14,7 +14,7 @@ Three types in `app/src/editor.rs` carry the state:
 
 **Invariant:** text changes go through the edit functions of `app/src/editor/edit.rs` (`execute_edits`, `execute_commands`). They update the version id, the undo stack, the tokens and the edit log, and they return a `app/src/editor/edit.rs::ContentChanged`. Code that writes `lines` directly leaves all of those stale.
 
-**Invariant:** the caller of an edit sends the returned `ContentChanged` to the extension host (`app/src/host_sync.rs::send_content_change`). An edit the host does not see breaks every language feature of the document.
+**Invariant:** the caller of an edit hands the returned `ContentChanged` to `app/src/workbench/model_events.rs::model_content_changed`, and a cursor move without an edit goes to `app/src/workbench/model_events.rs::cursor_position_changed`. The host hears the change first, then the listeners of the model and of the active code editor run. An edit the host does not see breaks every language feature of the document.
 
 An editor that shares its model with another editor follows the other's edits from the model's edit log: `app/src/editor/edit.rs::sync_with_model` moves its cursors and folds to the new version.
 

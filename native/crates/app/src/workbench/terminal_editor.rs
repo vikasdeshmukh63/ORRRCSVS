@@ -171,8 +171,7 @@ impl Workbench {
             Some(id) => self.terminal_view.set_active(id),
             None => self.terminal_view.active_editor = None,
         }
-        let others = self.editors.other_groups.iter().flat_map(|group| &group.editors);
-        let open: Vec<u32> = self.editors.editors.iter().chain(others).filter_map(terminal_editor_id).collect();
+        let open: Vec<u32> = self.editors.all_tabs().filter_map(terminal_editor_id).collect();
         self.host.terminal_tabs = open.iter().map(|id| (self.terminal_editor_path(*id), self.terminal_editor_name(&self.terminal_editor_path(*id)))).collect();
         let closed: Vec<u32> = self.terminal_view.editor_instances.iter().copied().filter(|id| !open.contains(id)).collect();
         let Some(main_window) = self.auxiliary_windows.main_window.filter(|_| !closed.is_empty()) else { return };

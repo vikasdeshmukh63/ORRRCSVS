@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::color_detector::{ColorData, range_dto};
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::default_document_colors::default_color_presentations;
 use crate::editor::{EditReason, OpenEditor, Position, char_column, text_between};
 
@@ -296,7 +298,7 @@ impl Workbench {
             picker.end = new_end;
             picker.updated_by_picker = change.is_some();
         }
-        self.editor_edited(change, true, "api", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "api", reveal: Reveal::All }, cx);
     }
 
     /// The picker's `onDidChangeModelContent`: an edit not made by the picker hides the hover.

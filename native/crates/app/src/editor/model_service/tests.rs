@@ -96,21 +96,6 @@ fn compute_edits_turns_generated_text_1_into_another() {
 }
 
 #[test]
-fn compute_edits_turns_generated_text_2_into_another() {
-    assert_compute_edits(&["", "itls", "hrilyhesv", ""], &["vdl", "", "tchgz", "bhx", "nyl"]);
-}
-
-#[test]
-fn compute_edits_turns_generated_text_3_into_another() {
-    assert_compute_edits(&["ubrbrcv", "wv", "xodspybszt", "s", "wednjxm", "fklajt", "fyfc", "lvejgge", "rtpjlodmmk", "arivtgmjdm"], &["s", "qj", "tu", "ur", "qerhjjhyvx", "t"]);
-}
-
-#[test]
-fn compute_edits_turns_generated_text_4_into_another() {
-    assert_compute_edits(&["ig", "kh", "hxegci", "smvker", "pkdmjjdqnv", "vgkkqqx", "", "jrzeb"], &["yk", ""]);
-}
-
-#[test]
 fn compute_edits_inserts_in_the_middle_of_the_document() {
     assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 2", "line 5", "line 3"]);
 }

@@ -4,7 +4,7 @@ VSRustium is a 1:1 port of VS Code 1.148.0 to Rust and [GPUI](https://www.gpui.r
 
 ## Setup
 
-You need Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0 (`cargo install cargo-gc --version 0.2.0 --locked`), [Bun](https://bun.sh) 1.4.5 and Node.js 24 (for VS Code's own install and compile). Every cargo command runs as `cargo gc <cmd>`: it removes the build artifacts no recent build used, so `native/target` stays bounded.
+You need Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0 (`cargo install cargo-gc --version 0.2.0 --locked`), [Bun](https://bun.sh) 1.4.5, Node.js 24 (for VS Code's own install and compile) and [Zig](https://ziglang.org) 0.17.1 (libghostty-vt-sys builds libghostty-vt with it). Every cargo command runs as `cargo gc <cmd>`: it removes the build artifacts no recent build used, so `native/target` stays bounded.
 
 ```sh
 git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
@@ -25,9 +25,9 @@ native/target/release/orca
 
 ## How work is tracked
 
-- `port/ledger.md` is the one source of truth. The Work table holds decisions and milestones with their "done when" checks. The Units table has one row per upstream folder, with its status, open gaps and the narrowest check that proves it. Search it, it is large: `rg -n '^\| workbench/contrib/scm ' port/ledger.md`.
+- `port/ledger.md` and `port/ledger/` are the one source of truth. The Work table holds decisions and milestones with their "done when" checks: the open rows in `port/ledger.md`, the closed ones in `port/ledger/done.md`. The Units table, one file per area in `port/ledger/units`, has one row per upstream folder, with its status, open gaps and the narrowest check that proves it. Search it, it is large: `rg -n '^\| workbench/contrib/scm ' port/ledger/units`.
 - `port/notes.md` holds decisions, traps and findings per milestone, reached from the ledger rows.
-- A gap leaves its cell, and a row turns `verified`, in the commit that closes it. `bun port/tools/ledger-check.ts` checks that the two tables agree.
+- A gap leaves its cell, and a row turns `verified`, in the commit that closes it. `bun port/tools/ledger-check.ts` checks that the tables agree.
 
 ## The bar for a change
 
@@ -41,4 +41,4 @@ native/target/release/orca
 
 ## License
 
-Contributions are licensed under the [MIT License](LICENSE.txt) of the project.
+Contributions are licensed under the [Apache License 2.0](LICENSE.txt) of the project.

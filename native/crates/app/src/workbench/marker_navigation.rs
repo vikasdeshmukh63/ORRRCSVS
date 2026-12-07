@@ -7,20 +7,20 @@ use gpui::{AnyElement, ClickEvent, Context, PathBuilder, Window, canvas, div, po
 use serde_json::Value;
 
 use super::Workbench;
+use super::editor_view::font_info::EditorFont;
 use super::hover::HoverOptions;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::validate;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, column_x};
 use crate::languages::Languages;
 use crate::markers::{ERROR, INFO, Marker, MarkerService, ReadOptions, WARNING};
 
 /// zoneWidget.ts: the arrow is a third of a line high, the frame `frameWidth` 1.
 const ARROW_HEIGHT: f32 = 6.;
 const FRAME_WIDTH: f32 = 1.;
-/// peekView.ts `_doLayout`: `ceil(lineHeight * 1.2)`.
-const HEAD_HEIGHT: f32 = 22.;
 const UI_FONT: &str = ".SystemUIFont";
-const EDITOR_FONT: &str = "Menlo";
 
 /// A 1-based line and UTF-16 column, as markers count.
 type MarkerPosition = (usize, usize);
@@ -226,7 +226,7 @@ impl Workbench {
         drop(document);
         editor.set_selections(vec![Selection { anchor: start, head: end }]);
         editor.reveal_range(start, end, VerticalReveal::NearTop, viewport);
-        self.host.send_selection(editor, "code.jump");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         window.focus(&self.editor_focus, cx);
         self.navigate_markers(forward, multi_file, window, cx);
     }
@@ -281,7 +281,7 @@ impl Workbench {
             false => editor.reveal_range(Position::new(position.line, 0), below, VerticalReveal::Simple, viewport),
         }
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.aria_status(&aria_label);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
@@ -301,7 +301,7 @@ impl Workbench {
     fn end_marker_session(&mut self) {
         let Some(session) = self.marker_navigation.session.take() else { return };
         let Some(widget) = session.widget else { return };
-        if let Some(editor) = self.editors.editors.iter_mut().chain(&mut self.editors.models).find(|editor| editor.model_id == session.model_id) {
+        if let Some(editor) = self.editors.all_editors_mut().find(|editor| editor.model_id == session.model_id) {
             editor.remove_view_zone(widget.zone_id);
         }
     }
@@ -410,9 +410,10 @@ impl Workbench {
             .child(self.peek_action("arrow-down", "Go to Next Problem (Error, Warning, Info)", "editor.action.marker.next", cx))
             .child(self.peek_action("arrow-up", "Go to Previous Problem (Error, Warning, Info)", "editor.action.marker.prev", cx))
             .child(self.peek_action("close", "Close", "closeMarkersNavigation", cx));
+        let head_height = self.peek_head_height();
         let head = div()
-            .h(px(HEAD_HEIGHT))
-            .line_height(px(HEAD_HEIGHT))
+            .h(px(head_height))
+            .line_height(px(head_height))
             .flex()
             .justify_between()
             .flex_nowrap()
@@ -421,11 +422,11 @@ impl Workbench {
             .child(title)
             .child(actions);
         let body = div()
-            .h(px(container_height - HEAD_HEIGHT))
+            .h(px(container_height - head_height))
             .border_t(px(1.))
             .border_color(frame)
             .bg(self.color("editorMarkerNavigation.background"))
-            .child(self.marker_message(&widget.marker, widget.stale, cx));
+            .child(self.marker_message(&widget.marker, widget.stale, self.editor_font_info(editor), cx));
         let container = div()
             .absolute()
             .top(px(ARROW_HEIGHT))
@@ -452,9 +453,9 @@ impl Workbench {
         Some(widget.into_any_element())
     }
 
-    /// `MessageWidget.update`: the message lines in the editor font, the source and code after the last one, then the
+    /// `MessageWidget.update`: the message lines in the editor's font info (`applyFontInfo`), the source and code after the last one, then the
     /// related information, scrolled inside the body.
-    fn marker_message(&self, marker: &Marker, stale: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn marker_message(&self, marker: &Marker, stale: bool, font: EditorFont, cx: &mut Context<Self>) -> impl IntoElement {
         let link = self.color("textLink.activeForeground");
         let lines: Vec<&str> = marker.message.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
         let mut details = div().flex().pl(px(6.));
@@ -487,13 +488,13 @@ impl Workbench {
         let mut message = div().flex().flex_col();
         let (last, first_lines) = lines.split_last().expect("split yields a line");
         for line in first_lines {
-            message = message.child(div().h(px(LINE_HEIGHT)).child(line.to_string()));
+            message = message.child(div().h(px(font.line_height)).child(line.to_string()));
         }
-        message = message.child(div().flex().h(px(LINE_HEIGHT)).child(last.to_string()).when(has_details, |row| row.child(details)));
+        message = message.child(div().flex().h(px(font.line_height)).child(last.to_string()).when(has_details, |row| row.child(details)));
         let mut related_block = div();
         let related = marker.related_information.as_array().cloned().unwrap_or_default();
         if !related.is_empty() {
-            let mut node = div().pt(px((LINE_HEIGHT * 0.66).floor()));
+            let mut node = div().pt(px((font.line_height * 0.66).floor()));
             for (index, item) in related.into_iter().enumerate() {
                 let resource = super::host_requests::uri_parts(&item["resource"]).ok().map(|(scheme, path)| crate::editor::uri_string(scheme, &path));
                 let basename = resource.as_deref().and_then(|uri| uri.rsplit('/').next()).unwrap_or_default().to_string();
@@ -502,7 +503,7 @@ impl Workbench {
                 node = node.child(
                     div()
                         .flex()
-                        .h(px(LINE_HEIGHT))
+                        .h(px(font.line_height))
                         .child(div().id(("marker-related", index)).cursor_pointer().text_color(link).child(label).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             workbench.open_related_information(&item, window, cx);
                         })))
@@ -517,7 +518,7 @@ impl Workbench {
             .overflow_scroll()
             .track_scroll(&self.marker_navigation.scroll)
             .when(stale, |body| body.opacity(0.6).italic())
-            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(EDITOR_FONT).text_size(px(12.)).line_height(px(LINE_HEIGHT)).child(message).child(related_block));
+            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(font.family).text_size(px(font.size)).line_height(px(font.line_height)).child(message).child(related_block));
         div().relative().size_full().child(body).child(self.list_scroll_layer(super::list_scroll::ListId::MarkerMessage, cx))
     }
 
@@ -557,7 +558,7 @@ impl Workbench {
         let position = validate(&editor.document().lines, line, column);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "code.jump");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
     }
 
@@ -696,5 +697,29 @@ mod tests {
         assert_eq!(offset(cx), gpui::px(0.), "a press left of the 6px track does not scroll");
         cx.simulate_click(gpui::point(bounds.right() - gpui::px(3.), near_bottom), gpui::Modifiers::none());
         assert!(offset(cx) < gpui::px(0.), "a press on the track scrolls the message");
+    }
+
+    /// gotoErrorWidget.ts `applyFontInfo(this._messageBlock)`: a message line is one editor line high.
+    #[gpui::test]
+    fn the_message_takes_the_editor_line_height(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "marker-font", "let value = 1;\n");
+        workbench.update(cx, |workbench, _| workbench.pin_editor_font());
+        let message = (1..=40).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+        let message_height = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| workbench.marker_navigation.scroll.bounds_for_item(0).map(|bounds| f32::from(bounds.size.height)))
+        };
+        workbench.update_in(cx, |workbench, window, cx| {
+            let uri = crate::editor::uri_string("file", &dir.join("a.txt"));
+            let marker = json!({ "severity": ERROR, "message": message, "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+            workbench.diagnostics.service.change_one("test", &uri, &[marker], false);
+            drop(workbench.execute_command("editor.action.marker.next", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        // 8px top padding and 40 lines.
+        assert_eq!(message_height(cx), Some(8. + 40. * 18.));
+        workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
+        assert_eq!(message_height(cx), Some(8. + 40. * 30.));
     }
 }

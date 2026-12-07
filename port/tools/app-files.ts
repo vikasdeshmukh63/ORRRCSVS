@@ -3,9 +3,10 @@
 // the shipped built-in extensions (port/tools/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { inertPackages, shippedBuiltins } from './shipped-files.ts';
+import { inertPackages, portBuiltins, shippedBuiltins } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -110,12 +111,18 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		});
 		const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
 		// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
-		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB).
+		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB), dev ones
+		// included: the bundle inlines them (markdown-language-features' `@vscode/hubrpc`). A package named as a Node module
+		// (emmet's `util`) never loads.
 		const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(target)].map(file => readFileSync(join(target, file), 'utf8')).join('\n');
 		const loaded = (name: string) => new RegExp(`(require(\\.resolve)?\\(|import\\(|from )\\s*['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"/]`).test(code);
-		for (const [name, path] of copyDependencies(extension, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).filter(loaded))) {
+		for (const [name, path] of copyDependencies(extension, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.devDependencies }).filter(name => loaded(name) && !isBuiltin(name)))) {
 			link(path, join(target, 'node_modules', name));
 		}
+	}
+	// The Open VSX ones ship their bundled node_modules.
+	for (const extension of portBuiltins(`${platform}-${arch}`)) {
+		cpSync(extension, join(app, 'extensions', basename(extension)), { recursive: true, filter: source => !/\.(ts|map)$/.test(source) });
 	}
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
 		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
@@ -147,6 +154,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	notices += `\n${readFileSync(join(root, 'native/crates/ghostty_vt/NOTICES.txt'), 'utf8')}`;
 	writeFileSync(join(app, 'ThirdPartyNotices.txt'), notices);
 	cpSync(join(root, 'LICENSE.txt'), join(app, 'LICENSE.txt'));
+	cpSync(join(root, 'NOTICE.txt'), join(app, 'NOTICE.txt'));
 
 	// A pnpm entry links its dev and peer dependencies too; the ones not copied would dangle.
 	const dangling = removeDanglingLinks(app);

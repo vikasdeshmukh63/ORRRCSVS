@@ -294,7 +294,7 @@ impl Workbench {
     /// first) without the common indentation, in a code block of the file's language; `None` when the target cannot
     /// be read or the range starts outside it.
     fn definition_preview(&self, link: &Location) -> Option<Option<String>> {
-        let open = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().uri_string() == link.uri);
+        let open = self.editors.all_editors().find(|editor| editor.document().uri_string() == link.uri);
         let (_, path) = super::host_requests::uri_parts(&link.resource).ok()?;
         let lines: Vec<String> = match open {
             Some(editor) => editor.document().lines.clone(),

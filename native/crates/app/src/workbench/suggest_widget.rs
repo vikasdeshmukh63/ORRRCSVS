@@ -9,15 +9,15 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::editor_message::horizontal_in_page;
 use super::suggest_controller::InsertFlags;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x};
+use super::editor_options::{SUGGEST_FONT_SIZE, SUGGEST_LINE_HEIGHT};
+use super::editor_view::font_info::EditorFont;
+use crate::editor::{OpenEditor, Position, column_x};
 use crate::filters::create_matches;
 use crate::keybindings;
 use crate::menus::{MenuAction, MenuId, menu_group_actions};
 use crate::suggest::CompletionItem;
 use crate::symbol_icons::completion_kind_icon;
 
-const EDITOR_FONT: &str = "Menlo";
-const EDITOR_FONT_SIZE: f32 = 12.;
 /// cornerRadius-large.
 const RADIUS: f32 = 8.;
 /// `getLayoutInfo`: the default size shows 12 items; the widget keeps 22px from the window's edges.
@@ -177,6 +177,7 @@ impl Workbench {
             widget.details = self.profile_storage.lock().unwrap().get(EXPAND_DOCS_KEY) == Some("true");
         }
         let restored = persisted_size(&self.profile_storage.lock().unwrap());
+        let item_height = self.suggest_font().line_height;
         let widget = &mut self.suggest.widget;
         widget.state = state;
         widget.resize = None;
@@ -184,7 +185,7 @@ impl Workbench {
             widget.details_size = None;
             widget.details_resize = None;
             // `hideWidget`: a persisted height under 4.3 items grows back to it.
-            let min_persisted_height = (LINE_HEIGHT * 4.3).ceil();
+            let min_persisted_height = (item_height * 4.3).ceil();
             if let Some((width, _)) = restored.filter(|(_, height)| *height < min_persisted_height) {
                 store_size(&mut self.profile_storage.lock().unwrap(), (width, min_persisted_height));
             }
@@ -352,6 +353,21 @@ impl Workbench {
         }
     }
 
+    /// suggestWidgetRenderer.ts `updateFont` and `getLayoutInfo`: the active editor's font, `editor.suggestFontSize`
+    /// and `editor.suggestLineHeight` in place of its size and line height when not 0; an item is 8 to 1000 px high.
+    fn suggest_font(&self) -> EditorFont {
+        let font = self.active_editor_font_info();
+        let size = match self.active_editor_option(&SUGGEST_FONT_SIZE) {
+            0 => font.size,
+            size => size as f32,
+        };
+        let line_height = match self.active_editor_option(&SUGGEST_LINE_HEIGHT) {
+            0 => font.line_height,
+            height => height as f32,
+        };
+        EditorFont { size, line_height: line_height.clamp(8., 1000.), ..font }
+    }
+
     /// The content widget at the cursor: below the line, or above when it fits better there (`_layout`).
     pub(super) fn suggest_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.suggest.widget.state;
@@ -367,11 +383,13 @@ impl Workbench {
         let line_top = editor.line_top(editor.view_line(position.line), self.editors.viewport) - editor.scroll.top;
         let editor_bounds = self.text_area_bounds.get();
         let window_size = window.viewport_size().map(f32::from);
-        let item_height = LINE_HEIGHT;
+        let font = self.suggest_font();
+        let item_height = font.line_height;
+        let editor_line_height = self.editors.viewport.line_height;
         let count = self.suggest_items().len();
         let message = matches!(state, State::Loading | State::Empty);
         let status_bar_height = if !message && self.suggest_setting(editor, "editor.suggest.showStatusBar") == Value::Bool(true) { item_height } else { 0. };
-        let cursor_bottom = editor_bounds.origin.y + line_top + LINE_HEIGHT;
+        let cursor_bottom = editor_bounds.origin.y + line_top + editor_line_height;
         let space_below = window_size.height - cursor_bottom - VERTICAL_PADDING;
         let space_above = editor_bounds.origin.y + line_top - VERTICAL_PADDING;
         // The persisted 430px width is the list's; the 1px borders come on top (432px measured in 1.147.0).
@@ -394,7 +412,7 @@ impl Workbench {
             let limits = SizeLimits { max: (max_width, max_height - 2.), min_height: min_height - 2., default: default_size };
             (wanted_width.min(max_width) + 2., height.min(max_height), above, Some(limits))
         };
-        let top = if above { line_top - height } else { line_top + LINE_HEIGHT };
+        let top = if above { line_top - height } else { line_top + editor_line_height };
         // suggestWidget.ts `beforeRender`: the layout's width adds `horizontalPadding` (14px) to the drawn one.
         let left = horizontal_in_page(left, width + 14., editor_bounds, window_size);
         let high_contrast = self.theme.kind.is_high_contrast();
@@ -414,8 +432,8 @@ impl Workbench {
             .rounded(px(RADIUS))
             .bg(self.color("editorSuggestWidget.background"))
             .text_color(self.foreground_or("editorSuggestWidget.foreground"))
-            .font_family(EDITOR_FONT)
-            .text_size(px(EDITOR_FONT_SIZE))
+            .font_family(font.family)
+            .text_size(px(font.size))
             .line_height(px(item_height))
             .cursor_default()
             .occlude()
@@ -428,9 +446,9 @@ impl Workbench {
             let text = if state == State::Loading { "Loading..." } else { "No suggestions." };
             widget = widget.flex_row().items_center().child(div().pl(px(22.)).child(text));
         } else {
-            widget = widget.child(self.suggest_rows(height - 2. - status_bar_height, status_bar_height > 0., cx));
+            widget = widget.child(self.suggest_rows(font, height - 2. - status_bar_height, status_bar_height > 0., cx));
             if status_bar_height > 0. {
-                widget = widget.child(self.suggest_status_bar(item_height, window, cx));
+                widget = widget.child(self.suggest_status_bar(font, item_height, window, cx));
             }
         }
         let mut layer = div().absolute().top_0().left_0().child(widget);
@@ -455,7 +473,6 @@ impl Workbench {
         let corner = if above { gpui::CursorStyle::ResizeUpRightDownLeft } else { gpui::CursorStyle::ResizeUpLeftDownRight };
         sashes.push(([vertical.0, true, !vertical.0], [origin.x + size.width - half, vertical.1, SASH_SIZE, SASH_SIZE], corner));
         let dragging = self.suggest.widget.resize.is_some();
-        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let workbench = cx.entity();
         let mut elements = Vec::new();
         for (index, ([north, east, south], [left, top, width, height], cursor)) in sashes.into_iter().enumerate() {
@@ -470,7 +487,7 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when((resize.is_some() || self.suggest.widget.hovered_sash == Some(("list", index))) && index < 2, |sash| sash.bg(highlight))
+                .children(self.sash_highlight(("suggest-sash", index), (resize.is_some() || self.suggest.widget.hovered_sash == Some(("list", index))) && index < 2, div().absolute().inset_0()))
                 .on_hover(self.sash_hover_listener(("list", index), cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -511,6 +528,7 @@ impl Workbench {
     /// `onDidResize`: the size follows the pointer within the limits; on release a width or height that moved more
     /// than half an item is stored, the other keeps its persisted (or default) value.
     fn drag_suggest_sash(&mut self, pointer: gpui::Point<f32>, done: bool, cx: &mut Context<Self>) {
+        let threshold = (self.suggest_font().line_height / 2.).round();
         let Some(resize) = self.suggest.widget.resize.as_mut() else { return };
         let SizeLimits { max, min_height, default } = resize.limits;
         let mut size = resize.start;
@@ -526,7 +544,6 @@ impl Workbench {
         resize.persist_height |= resize.north || resize.south;
         self.suggest.widget.size = Some(size);
         if done {
-            let threshold = (LINE_HEIGHT / 2.).round();
             let fallback = resize.persisted.unwrap_or(default);
             let width = if resize.persist_width && (resize.start.0 - size.0).abs() > threshold { size.0 } else { fallback.0 };
             let height = if resize.persist_height && (resize.start.1 - size.1).abs() > threshold { size.1 } else { fallback.1 };
@@ -552,12 +569,13 @@ impl Workbench {
             return None;
         }
         let item = self.focused_suggestion()?;
+        let font = self.suggest_font();
         let border = if high_contrast { 2. } else { 1. };
         let measured = self.suggest.widget.details_height.get();
         // `_userSize ?? widget.size`: the content's height, unknown on the frame that first draws it.
         let size = self.suggest.widget.details_size.unwrap_or((DETAILS_WIDTH, measured.unwrap_or(0.)));
         let page_anchor = gpui::Bounds { origin: anchor.origin + editor_bounds.origin, size: anchor.size };
-        let placed = place_details(page_anchor, size, !above, border, window_size);
+        let placed = place_details(page_anchor, size, !above, border, window_size, font.line_height);
         let (width, height) = placed.size;
         let left = placed.left - editor_bounds.origin.x;
         let top = placed.top - editor_bounds.origin.y;
@@ -566,13 +584,13 @@ impl Workbench {
         let docs = match &item.documentation {
             Value::String(text) => Some(div().px(px(5.)).py(px(4.)).when(detail.is_none(), |docs| docs.mr(px(24.))).whitespace_normal().child(text.clone())),
             Value::Object(_) => {
-                let style = super::markdown_view::MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false };
+                let style = super::markdown_view::MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(self.editor_font_info(editor)) };
                 let blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(&item.documentation));
                 Some(div().px(px(5.)).py(px(4.)).child(self.markdown_blocks("suggest-details", &blocks, style, &editor.document().language_id, cx)))
             }
             _ => None,
         };
-        let close = self.icon("close", LINE_HEIGHT, 14., self.foreground_or("editorSuggestWidget.foreground"));
+        let close = self.icon("close", font.line_height, 14., self.foreground_or("editorSuggestWidget.foreground"));
         // `renderItem`'s `layout(width, type.clientHeight + docs.clientHeight)`: the content's own height, with the borders.
         let details_height = self.suggest.widget.details_height.clone();
         let measure = canvas(
@@ -606,7 +624,7 @@ impl Workbench {
             .bg(self.color("editorSuggestWidget.background"))
             .text_color(self.foreground_or("editorSuggestWidget.foreground"))
             .font_family(".SystemUIFont")
-            .text_size(px(EDITOR_FONT_SIZE))
+            .text_size(px(font.size))
             .cursor_default()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -623,7 +641,7 @@ impl Workbench {
                         // holds as many characters as fit left of the borders, padding and close button (299px at 330).
                         let columns = ((width - 2. * border - 5. - 24.) / char_width).floor().max(1.) as usize;
                         let lines = break_all(&detail, columns).into_iter().map(|line| div().whitespace_nowrap().child(line));
-                        div().font_family(EDITOR_FONT).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
+                        div().font_family(font.family).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
                     }))
                     .children(docs),
             ), cx).flex_1());
@@ -645,7 +663,6 @@ impl Workbench {
             ("w", [origin.x - half, origin.y, SASH_SIZE, size.height], gpui::CursorStyle::ResizeLeftRight),
         ];
         let dragging = self.suggest.widget.details_resize.as_ref().map(|resize| resize.edge);
-        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let workbench = cx.entity();
         let mut elements = Vec::new();
         for (edge, (name, [left, top, width, height], cursor)) in edges.into_iter().enumerate() {
@@ -662,7 +679,7 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when(dragging == Some(edge) || self.suggest.widget.hovered_sash == Some(("details", edge)), |sash| sash.bg(highlight))
+                .children(self.sash_highlight(("suggest-details-sash", edge), dragging == Some(edge) || self.suggest.widget.hovered_sash == Some(("details", edge)), div().absolute().inset_0()))
                 .on_hover(self.sash_hover_listener(("details", edge), cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -738,8 +755,9 @@ impl Workbench {
 
     /// suggestWidgetStatus.ts: the `suggestWidgetStatusbarMenu` actions, group `left` on the left and the rest on the
     /// right, as `TextOnlyMenuEntryActionViewItem`s: `title (keybinding)` with Enter as ⏎, joined by commas.
-    fn suggest_status_bar(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn suggest_status_bar(&self, font: EditorFont, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let context = self.key_context(window);
+        let font_size = font.size;
         let bar = |left: bool, cx: &mut Context<Self>| {
             let actions = menu_group_actions(&self.menus, MenuId::SuggestWidgetStatusBar, &context, |group| (group == "left") == left);
             let mut commands = Vec::new();
@@ -756,7 +774,7 @@ impl Workbench {
             let count = commands.len();
             let items = commands.into_iter().enumerate().map(|(index, (id, label))| {
                 let label = if index + 1 < count { format!("{label},") } else { label };
-                div().id(SharedString::from(format!("suggest-status-{id}-{index}"))).when(index + 1 < count, |item| item.mr(px(EDITOR_FONT_SIZE * 0.8 * 0.3))).cursor_pointer().child(label).on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                div().id(SharedString::from(format!("suggest-status-{id}-{index}"))).when(index + 1 < count, |item| item.mr(px(font_size * 0.8 * 0.3))).cursor_pointer().child(label).on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
                     cx.stop_propagation();
                     drop(workbench.execute_command(&id, vec![], window, cx));
                 }))
@@ -775,7 +793,7 @@ impl Workbench {
             .px(px(4.))
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(px(EDITOR_FONT_SIZE * 0.8))
+            .text_size(px(font_size * 0.8))
             .border_t_1()
             .border_color(self.color("editorSuggestWidget.border"))
             .text_color(self.color("editorSuggestWidgetStatus.foreground"))
@@ -783,8 +801,8 @@ impl Workbench {
             .child(right)
     }
 
-    fn suggest_rows(&self, height: f32, with_status_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = ((height / LINE_HEIGHT).floor() as usize).max(1);
+    fn suggest_rows(&self, font: EditorFont, height: f32, with_status_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = ((height / font.line_height).floor() as usize).max(1);
         let (top, focused) = (self.suggest.widget.top, self.suggest.widget.focused);
         let frozen = self.suggest_widget_frozen();
         let items: Vec<CompletionItem> = self.suggest_items().iter().skip(top).take(visible).cloned().collect();
@@ -810,7 +828,7 @@ impl Workbench {
         let shown = items.len();
         for (offset, item) in items.into_iter().enumerate() {
             let index = top + offset;
-            let row = self.suggest_row(&item, index, focused == Some(index), frozen, cx);
+            let row = self.suggest_row(font, &item, index, focused == Some(index), frozen, cx);
             // roundedCorners.css: rows are 4px; suggestWidget.css clips the list to the widget's 8px inner corners, which
             // GPUI cannot, so the first and last rows take them; the last row keeps 4px above the status bar.
             list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown && !with_status_bar, |row| row.rounded_b(px(RADIUS))));
@@ -820,17 +838,18 @@ impl Workbench {
 
     pub(super) fn suggest_list_scroller(&self) -> super::list_scroll::ListScroller {
         let bounds = self.suggest.widget.list_bounds.get();
-        let max = self.suggest_items().len() as f32 * LINE_HEIGHT - f32::from(bounds.size.height);
-        super::list_scroll::ListScroller::Placed { bounds, top: self.suggest.widget.top as f32 * LINE_HEIGHT, max }
+        let item_height = self.suggest_font().line_height;
+        let max = self.suggest_items().len() as f32 * item_height - f32::from(bounds.size.height);
+        super::list_scroll::ListScroller::Placed { bounds, top: self.suggest.widget.top as f32 * item_height, max }
     }
 
     /// shortcut: the rows move whole, where listView.ts scrolls by the pixel; draw a partial top row to upgrade.
     pub(super) fn set_suggest_scroll_top(&mut self, top: f32) {
-        self.suggest.widget.top = (top / LINE_HEIGHT).round() as usize;
+        self.suggest.widget.top = (top / self.suggest_font().line_height).round() as usize;
     }
 
     /// suggestWidgetRenderer.ts `renderElement`.
-    fn suggest_row(&self, item: &CompletionItem, index: usize, focused: bool, frozen: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn suggest_row(&self, font: EditorFont, item: &CompletionItem, index: usize, focused: bool, frozen: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = if focused { self.foreground_or("editorSuggestWidget.selectedForeground") } else { self.foreground_or("editorSuggestWidget.foreground") };
         let (codicon, icon_color) = completion_kind_icon(item.kind);
         let icon_color = match (focused, icon_color) {
@@ -866,12 +885,12 @@ impl Workbench {
             .flex_shrink(4.)
             .max_w(gpui::relative(0.7))
             .overflow_hidden()
-            .children(details.filter(|_| show_details).map(|details| div().ml(px(EDITOR_FONT_SIZE * 0.85 * 1.1)).text_size(px(EDITOR_FONT_SIZE * 0.85)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(foreground).child(details.replace(['\r', '\n'], ""))));
+            .children(details.filter(|_| show_details).map(|details| div().ml(px(font.size * 0.85 * 1.1)).text_size(px(font.size * 0.85)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(foreground).child(details.replace(['\r', '\n'], ""))));
         div()
             .id(("suggest-row", index))
             .flex()
             .flex_none()
-            .h(px(LINE_HEIGHT))
+            .h(px(font.line_height))
             .pr(px(10.))
             .whitespace_nowrap()
             .cursor_pointer()
@@ -926,10 +945,10 @@ enum Side {
 /// `_placeAtAnchor`: east, west, then south (north when the list is above the line, `prefer_align_at_top` false),
 /// the first that fits or else the least bad; beside the list the details hang from its top or, when that leaves too
 /// little room, rise from its bottom.
-fn place_details(anchor: gpui::Bounds<f32>, size: (f32, f32), prefer_align_at_top: bool, border: f32, body: gpui::Size<f32>) -> DetailsPlacement {
+fn place_details(anchor: gpui::Bounds<f32>, size: (f32, f32), prefer_align_at_top: bool, border: f32, body: gpui::Size<f32>, line_height: f32) -> DetailsPlacement {
     let border_height = 2. * border;
     let (anchor_left, anchor_top, anchor_width, anchor_height) = (anchor.origin.x, anchor.origin.y, anchor.size.width, anchor.size.height);
-    let min_height = 2. * LINE_HEIGHT;
+    let min_height = 2. * line_height;
     let beside = |side: Side, width: f32, left: f32| Candidate {
         side,
         top: anchor_top,

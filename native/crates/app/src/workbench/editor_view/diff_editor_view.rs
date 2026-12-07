@@ -382,7 +382,7 @@ impl Workbench {
 
     /// mainThreadDocumentDiff.ts `$computeDocumentDiff`: the advanced diff of two open models, null when either is
     /// not open (editorWorker.ts `computeDiff` finds no model).
-    pub(in crate::workbench) fn compute_document_diff(&self, original: &Value, modified: &Value, ignore_trim_whitespace: bool, max_computation_time_ms: u64, compute_moves: bool) -> Value {
+    pub(crate) fn compute_document_diff(&self, original: &Value, modified: &Value, ignore_trim_whitespace: bool, max_computation_time_ms: u64, compute_moves: bool) -> Value {
         let model = |uri: &Value| uri_parts(uri).ok().and_then(|(scheme, path)| self.editors.model(scheme, &path));
         let (Some(original), Some(modified)) = (model(original), model(modified)) else { return Value::Null };
         let (original, modified) = (&original.document().lines, &modified.document().lines);
@@ -575,7 +575,7 @@ impl Workbench {
             {
                 // diffEditorWidget.ts: inline, the original editor shows up to its decorations, its line numbers
                 // (no glyph margin: `_adjustOptionsForLeftHandSide`).
-                let metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
+                let metrics = EditorMetrics::measure(window, self.editor_font(original, window), original.document().lines.len(), LineNumbers::On);
                 let width = metrics.line_numbers_width.max(5.);
                 body = body.child(self.original_pane(input, original, modified, window, cx).w(px(width)).flex_none());
             }
@@ -626,7 +626,7 @@ impl Workbench {
     /// Inline, the original editor up to its decorations (diffEditorWidget.ts): its line numbers scrolled with the
     /// modified editor, beside the deleted lines that editor shows in its view zones.
     fn original_pane(&self, input: &DiffInput, original: &OpenEditor, modified: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
+        let mut metrics = EditorMetrics::measure(window, self.editor_font(original, window), original.document().lines.len(), LineNumbers::On);
         let line_height = metrics.line_height;
         metrics.decorations_width = diff_decorations_width(metrics.char_width);
         let content_left = metrics.line_numbers_width + metrics.decorations_width;
@@ -670,7 +670,7 @@ impl Workbench {
             .h_full()
             .relative()
             .overflow_hidden()
-            .font_family(super::EDITOR_FONT)
+            .font_family(metrics.font_family)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .bg(self.color("editor.background"))
@@ -760,7 +760,7 @@ impl Workbench {
             }
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
             content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
-            let metrics = EditorMetrics { font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
+            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
                 div()

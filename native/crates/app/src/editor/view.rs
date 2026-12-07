@@ -168,7 +168,7 @@ impl OpenEditor {
         if start < end && self.line_top(start, viewport) < self.scroll.top {
             start += 1;
         }
-        if start < end && self.line_top(end, viewport) + LINE_HEIGHT > self.scroll.top + viewport.height {
+        if start < end && self.line_top(end, viewport) + viewport.line_height > self.scroll.top + viewport.height {
             end -= 1;
         }
         start..end + 1
@@ -202,7 +202,7 @@ impl OpenEditor {
         };
         let first = self.selections.iter().enumerate().map(|(index, selection)| if single { self.head_view_line(index) } else { self.position_view_line(selection.start(), false) }).min().expect("an editor has a cursor");
         let last = self.selections.iter().enumerate().map(|(index, selection)| if single { self.head_view_line(index) } else { self.position_view_line(selection.end(), false) }).max().expect("an editor has a cursor");
-        let box_lines = (self.line_top(first, viewport), self.line_top(last, viewport) + LINE_HEIGHT);
+        let box_lines = (self.line_top(first, viewport), self.line_top(last, viewport) + viewport.line_height);
         let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, VerticalReveal::Simple, source == "mouse", single) else {
             return;
         };
@@ -215,7 +215,7 @@ impl OpenEditor {
     /// `revealRange` from the API (`TextEditor.revealRange`, source "api"): a range over several lines scrolls
     /// back to the left edge.
     pub fn reveal_range(&mut self, start: Position, end: Position, reveal: VerticalReveal, viewport: Viewport) {
-        let box_lines = (self.line_top(self.position_view_line(start, false), viewport), self.line_top(self.position_view_line(end, false), viewport) + LINE_HEIGHT);
+        let box_lines = (self.line_top(self.position_view_line(start, false), viewport), self.line_top(self.position_view_line(end, false), viewport) + viewport.line_height);
         let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, reveal, false, true) else {
             return;
         };
@@ -230,7 +230,7 @@ impl OpenEditor {
     /// `revealTopMostCursor`/`revealBottomMostCursor`: one cursor position, vertically and horizontally.
     pub fn reveal_position(&mut self, position: Position, source: &str, viewport: Viewport) {
         let view_line = self.position_view_line(position, false);
-        let box_lines = (self.line_top(view_line, viewport), self.line_top(view_line, viewport) + LINE_HEIGHT);
+        let box_lines = (self.line_top(view_line, viewport), self.line_top(view_line, viewport) + viewport.line_height);
         if let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, VerticalReveal::Simple, source == "mouse", true) {
             self.set_scroll(top, self.scroll.left, viewport);
         }
@@ -240,7 +240,7 @@ impl OpenEditor {
     /// minimap.ts `revealLineNumber`: a click on the minimap centers the view line (0-based), with the mouse's
     /// padding and no horizontal scroll.
     pub fn reveal_view_line_centered(&mut self, view_line: usize, viewport: Viewport) {
-        let box_lines = (self.line_top(view_line, viewport), self.line_top(view_line, viewport) + LINE_HEIGHT);
+        let box_lines = (self.line_top(view_line, viewport), self.line_top(view_line, viewport) + viewport.line_height);
         if let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, VerticalReveal::Center, true, true) {
             self.set_scroll(top, self.scroll.left, viewport);
         }
@@ -338,7 +338,7 @@ fn scroll_top_to_reveal(viewport_top: f32, viewport: Viewport, (box_start, box_e
     Some(match reveal {
         VerticalReveal::CenterIfOutsideViewport | VerticalReveal::NearTopIfOutsideViewport if inside => viewport_top,
         // A gap of 20% of the viewport above the box, at least 5 lines, unless that pushes the box out.
-        VerticalReveal::NearTop | VerticalReveal::NearTopIfOutsideViewport => (box_start - (5. * LINE_HEIGHT).max(viewport_height * 0.2)).max(box_end - viewport_height),
+        VerticalReveal::NearTop | VerticalReveal::NearTopIfOutsideViewport => (box_start - (5. * line_height).max(viewport_height * 0.2)).max(box_end - viewport_height),
         VerticalReveal::Center | VerticalReveal::CenterIfOutsideViewport => ((box_start + box_end) / 2. - viewport_height / 2.).max(0.),
         VerticalReveal::Simple | VerticalReveal::Top => minimum_scrolling(viewport_top, viewport_end, box_start, box_end, reveal == VerticalReveal::Top),
     })

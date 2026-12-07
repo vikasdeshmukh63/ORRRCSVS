@@ -27,7 +27,7 @@ use super::variable_menu::VariableMenuRow;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::debug::session::{State, Variable};
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x, utf16_column};
+use crate::editor::{OpenEditor, Position, column_x, utf16_column};
 use crate::language_features::Candidate;
 use crate::menus::MenuId;
 
@@ -35,8 +35,8 @@ use crate::menus::MenuId;
 mod tests;
 
 const REGISTER: &str = "$registerEvaluatableExpressionProvider";
-const EDITOR_FONT: &str = "Menlo";
-const EDITOR_FONT_SIZE: f32 = 12.;
+/// --monaco-monospace-font, the font of a value without children.
+const MONOSPACE_FONT: &str = "Menlo";
 /// debugHover.ts `DebugHoverDelegate.getHeight`.
 const ROW_HEIGHT: f32 = 18.;
 const INDENT: f32 = 8.;
@@ -429,8 +429,10 @@ impl Workbench {
         let left = editor.segment_pixel_left(segment, range.start, char_width) - editor.scroll.left + content_left;
         let left = super::editor_message::horizontal_in_page(left, size.width, editor_bounds, window_size);
         let anchor_top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
+        // `applyFontInfo(this.domNode)`: the widget takes the editor's font info.
+        let font = self.editor_font_info(editor);
         let fits_above = editor_bounds.origin.y + anchor_top - size.height >= PAGE_PADDING;
-        let fits_below = editor_bounds.origin.y + anchor_top + LINE_HEIGHT + size.height <= window_size.height - PAGE_PADDING;
+        let fits_below = editor_bounds.origin.y + anchor_top + font.line_height + size.height <= window_size.height - PAGE_PADDING;
         let above = match shown.above.get() {
             Some(above) => above,
             None => fits_above || !fits_below,
@@ -441,7 +443,7 @@ impl Workbench {
         // contentWidgets.ts `_layoutBoxInPage` with `fixedOverflowWidgets`: above stays 22px under the page's top.
         let top = match above {
             true => (anchor_top - size.height).max(PAGE_PADDING - editor_bounds.origin.y),
-            false => anchor_top + LINE_HEIGHT,
+            false => anchor_top + font.line_height,
         };
         let widget_bounds = self.debug_hover.widget_bounds.clone();
         let measure = canvas(
@@ -473,8 +475,9 @@ impl Workbench {
             .rounded(px(radius))
             .bg(self.color("editorHoverWidget.background"))
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
-            .font_family(EDITOR_FONT)
-            .text_size(px(EDITOR_FONT_SIZE))
+            .font_family(font.family)
+            .text_size(px(font.size))
+            .line_height(px(font.line_height))
             .cursor_default()
             .occlude()
             .when(measured.is_none(), |widget| widget.invisible())
@@ -515,7 +518,7 @@ impl Workbench {
             .overflow_y_scroll()
             .px(px(5.))
             .py(px(4.))
-            .line_height(px(LINE_HEIGHT))
+            .font_family(MONOSPACE_FONT)
             .text_color(self.value_color(value))
             .child(value.value.clone())
             .into_any_element()
@@ -540,6 +543,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .pt(px(padding))
+            .line_height(px(ROW_HEIGHT))
             .cursor_pointer()
             .children(rows);
         let rows = self.scrollable("debug-hover-tree", Some(&self.debug_hover.tree_scroll), rows, cx).h(px(height));

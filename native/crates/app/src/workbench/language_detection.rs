@@ -9,8 +9,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::StreamExt;
-use futures::channel::{mpsc, oneshot};
+use futures::channel::oneshot;
 use gpui::{AnyElement, Context, Rgba, Task, div, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -36,15 +35,6 @@ pub(super) struct LanguageDetection {
     status: Option<Task<()>>,
     /// The detected language the status bar offers for the active untitled model.
     offered: Option<String>,
-    /// The models edited where no `Context` reaches (`send_model_edit`), for `language_detection_content_changed`.
-    edited: Option<mpsc::UnboundedSender<(String, PathBuf)>>,
-}
-
-impl LanguageDetection {
-    pub(super) fn content_changed(&self, scheme: &str, path: &Path) {
-        let edited = self.edited.as_ref().expect("register_language_detection ran");
-        drop(edited.unbounded_send((scheme.to_owned(), path.to_owned())));
-    }
 }
 
 pub(super) enum Detection {
@@ -59,17 +49,7 @@ struct Worker {
 }
 
 impl Workbench {
-    pub(super) fn register_language_detection(&mut self, cx: &mut Context<Self>) {
-        let (edited, mut edits) = mpsc::unbounded();
-        self.language_detection.edited = Some(edited);
-        cx.spawn(async move |workbench, cx| {
-            while let Some((scheme, path)) = edits.next().await {
-                if workbench.update(cx, |workbench, cx| workbench.language_detection_content_changed(&scheme, &path, cx)).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
+    pub(super) fn register_language_detection(&mut self) {
         self.commands.register(DETECT_COMMAND, |workbench, _, window, cx| {
             let Some(editor) = workbench.editors.active() else { return Outcome::done() };
             let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());

@@ -173,7 +173,6 @@ impl Workbench {
         let hover = self.sash_hover_size();
         let splits = &self.side_by_side_splits;
         let active = splits.hovered == Some(entry) || splits.drag.is_some_and(|drag| drag.entry == entry);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let minimum = if vertical { MINIMUM_HEIGHT } else { MINIMUM_WIDTH };
         let laid_out = splits.sizes.borrow().get(&entry).copied().unwrap_or_default();
         let secondary_size = laid_out * ratio;
@@ -192,12 +191,12 @@ impl Workbench {
             true => sash.left_0().right_0().top(gpui::relative(ratio)).mt(px(-size / 2.)).h(px(size)),
             false => sash.top_0().bottom_0().left(gpui::relative(ratio)).ml(px(-size / 2.)).w(px(size)),
         };
-        let highlight = div().absolute().rounded(px(hover / 2.)).bg(hover_border);
+        let highlight = div().absolute().rounded(px(hover / 2.));
         let highlight = match vertical {
             true => highlight.left_0().right_0().top(px((size - hover) / 2.)).h(px(hover)),
             false => highlight.top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)),
         };
-        sash.when(active, |sash| sash.child(highlight))
+        sash.children(self.sash_highlight(("side-by-side-sash", entry as usize), active, highlight))
             .on_hover(cx.listener(move |workbench, over: &bool, window, cx| {
                 let splits = &mut workbench.side_by_side_splits;
                 if !*over {

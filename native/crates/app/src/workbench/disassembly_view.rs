@@ -212,7 +212,7 @@ impl Workbench {
     }
 
     fn disassembly_line_height(&self) -> f32 {
-        crate::editor::LINE_HEIGHT * self.editor_zoom.multiplier()
+        self.global_editor_font_info().line_height
     }
 
     /// The instruction breakpoint at an address, its reference's base address known (`_instructionBpList`).
@@ -263,8 +263,9 @@ impl Workbench {
     }
 
     fn disassembly_text(&self, text: impl Into<gpui::SharedString>) -> Div {
-        let zoom = self.editor_zoom.multiplier();
-        div().font_family(super::editor_view::EDITOR_FONT).text_size(px(super::editor_view::EDITOR_FONT_SIZE * zoom)).line_height(px(self.disassembly_line_height())).whitespace_nowrap().child(text.into())
+        // `applyFontInfo` with the view's `fontInfo`, from the `editor` configuration.
+        let font = self.global_editor_font_info();
+        div().font_family(font.family).text_size(px(font.size)).line_height(px(font.line_height)).whitespace_nowrap().child(text.into())
     }
 
     fn disassembly_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

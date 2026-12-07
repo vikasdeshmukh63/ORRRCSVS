@@ -4,9 +4,9 @@
 use std::time::Instant;
 
 use gpui::{Context, Div, Pixels, Point, Styled, div, px};
-use serde_json::json;
 
 use super::Workbench;
+use crate::workbench::editor_options::SCROLL_ON_MIDDLE_CLICK;
 
 pub(super) struct MiddleScroll {
     origin: Point<Pixels>,
@@ -23,7 +23,7 @@ impl Workbench {
             cx.notify();
             return false;
         }
-        if !middle || self.setting("editor.scrollOnMiddleClick") != json!(true) {
+        if !middle || !self.active_editor_option(&SCROLL_ON_MIDDLE_CLICK) {
             return false;
         }
         self.middle_scroll = Some(MiddleScroll { origin: position, mouse: position, last_frame: Instant::now(), did_scroll: false });
@@ -55,7 +55,7 @@ impl Workbench {
     /// session runs, so the caller asks for the next frame.
     pub(super) fn middle_scroll_frame(&mut self, cx: &mut Context<Self>) -> bool {
         // The autorun drops the session when the setting turns off.
-        if self.setting("editor.scrollOnMiddleClick") != json!(true) {
+        if !self.active_editor_option(&SCROLL_ON_MIDDLE_CLICK) {
             self.middle_scroll = None;
         }
         let viewport = self.editors.viewport;

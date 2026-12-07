@@ -594,9 +594,8 @@ impl Workbench {
     /// where each panel shows (`updateWebviewViewStates`).
     pub(super) fn sync_webview_panels(&mut self) {
         let editors = &self.editors;
-        let group_editors = editors.editors.iter().chain(editors.other_groups.iter().flat_map(|group| &group.editors));
         let (open, closed): (Vec<WebviewPanel>, Vec<WebviewPanel>) =
-            std::mem::take(&mut self.webview_panels.panels).into_iter().partition(|panel| panel.scheme == WEBVIEW_VIEW_SCHEME || group_editors.clone().any(|editor| panel.shows(editor)));
+            std::mem::take(&mut self.webview_panels.panels).into_iter().partition(|panel| panel.scheme == WEBVIEW_VIEW_SCHEME || editors.all_tabs().any(|editor| panel.shows(editor)));
         self.webview_panels.panels = open;
         self.release_hidden_webview_panels();
         let closed: Vec<WebviewPanel> = closed.into_iter().filter(|panel| panel.is_extensions()).collect();

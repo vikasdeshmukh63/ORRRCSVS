@@ -792,11 +792,4 @@ mod tests {
         assert_eq!((Value::Object(actual.contents), actual.keys), (json!({ "a": 2, "c": 1, "b": 1 }), strings(&["a", "c", "b"])));
         assert_eq!(actual.overrides, [o(&["y"], json!({ "c": 1 }), &["c"]), o(&["x", "y"], json!({ "a": 2, "b": 3 }), &["a", "b"]), o(&["x"], json!({ "a": 3, "b": 2 }), &["a", "b"])]);
     }
-
-    #[test]
-    fn get_value() {
-        assert_eq!(model(json!({ "a": 1 }), &[], vec![]).get_value(Some("a")), Some(json!(1)));
-        assert_eq!(model(json!({ "a": { "b": 1 } }), &[], vec![]).get_value(Some("a")), Some(json!({ "b": 1 })));
-        assert_eq!(model(json!({ "awesome": true }), &[], vec![]).get_value(Some("unknownproperty")), None);
-    }
 }

@@ -15,9 +15,11 @@ use super::auto_save::SaveReason;
 use super::text_files::SaveOptions;
 use serde_json::json;
 
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::save_participants::SaveParticipants;
 use crate::editor::edit_stack::{TYPING_LABEL, UndoElement};
-use crate::editor::{ContentChanged, Position, Selection, uri_string, utf16_column};
+use crate::editor::{Position, Selection, uri_string, utf16_column};
 use crate::local_history;
 
 /// The text participants to run: all, or the ones `SaveParticipantsContribution` registers before or after
@@ -40,81 +42,6 @@ impl Workbench {
         cx.stop_propagation();
         let typing = self.commands.get("type").expect("editor_commands registers type");
         drop(typing(self, vec![json!({ "text": "\n" })], window, cx));
-    }
-
-    /// Tells the host about a content change or a cursor move, and reveals the cursor (cursor.ts `revealAll`).
-    pub(super) fn editor_edited(&mut self, change: Option<ContentChanged>, moved: bool, source: &str, cx: &mut Context<Self>) {
-        self.editor_edited_revealing(change, moved, source, true, cx);
-    }
-
-    /// `editor_edited`, revealing the cursor only with `reveal` (`NavigationCommandRevealType.None` leaves the scroll).
-    pub(super) fn editor_edited_revealing(&mut self, change: Option<ContentChanged>, moved: bool, source: &str, reveal: bool, cx: &mut Context<Self>) {
-        let scrolled = reveal && self.scroll_smoothly(cx, |editor, viewport| editor.reveal_cursors(source, viewport));
-        self.find_editor_edited(change.as_ref());
-        match &change {
-            Some(_) => self.record_navigation(Some(crate::navigation::Reason::Edit)),
-            None if moved => self.record_navigation(Some(crate::navigation::Reason::of_source(source))),
-            None => {}
-        }
-        match &change {
-            Some(change) => self.host.send_content_change(&self.editors, self.editors.active().expect("only the active editor is edited"), change),
-            None if moved => self.host.send_selection(self.editors.active().expect("still open"), source),
-            None => {}
-        }
-        // The edit can unfold a region or change the line count, which changes the visible lines.
-        if change.is_some() {
-            self.host.send_visible_ranges(&self.editors);
-            let document = self.editors.active().expect("still open").document();
-            let (scheme, path) = (document.scheme.clone(), document.path.clone());
-            drop(document);
-            self.search_model_changed(&scheme, &path);
-            self.language_detection_content_changed(&scheme, &path, cx);
-            self.schedule_debug_inline_values(cx);
-            if change.is_some() {
-                self.cell_status_bar_content_changed(&scheme, &path, cx);
-            }
-            if let Some(change) = &change {
-                self.search_editor_edited(&path, change);
-                self.format_on_type_content_changed(change);
-                self.links_content_changed(change, cx);
-                self.semantic_tokens_content_changed(&uri_string(&scheme, &path), cx);
-            }
-            // untitledTextEditorModel.ts `onDidChangeName`: the first line names the tab.
-            if scheme == "untitled" {
-                self.host.send_tabs(&self.editors);
-            }
-            // commentReply.ts `onDidChangeModelContent`: the comment editor grows or shrinks by its lines.
-            if scheme == super::comments::INPUT_SCHEME {
-                self.sync_comment_widgets();
-            }
-            self.schedule_keybinding_marks(cx);
-            self.schedule_unsupported_settings_markers(cx);
-        }
-        if scrolled {
-            self.editor_scrolled(cx);
-        }
-        self.snippet_state_changed(cx);
-        self.suggest_editor_changed(change.is_some(), source, cx);
-        self.parameter_hints_editor_changed(source, cx);
-        if moved || change.is_some() {
-            self.code_actions_cursor_changed(change.is_some(), cx);
-            self.standalone_color_picker_cursor_changed(cx);
-        }
-        if change.is_some() {
-            self.code_lens_content_changed(cx);
-            self.refresh_commenting_ranges(true, cx);
-            self.inlay_hints_content_changed(cx);
-            self.color_detector_content_changed(cx);
-            self.color_picker_content_changed(cx);
-        }
-        self.linked_editing_editor_changed(change.as_ref(), moved || change.is_some(), cx);
-        // inlineCompletionsController.ts: typing (and the keyboard's deletes and Tab) triggers, other moves stop.
-        match &change {
-            Some(change) => self.inline_completions_edited(change, source, cx),
-            None if moved => self.inline_completions_cursor_moved(cx),
-            None => {}
-        }
-        cx.notify();
     }
 
     /// fileCommands.ts `save`: the editor's model, also when clean (`force`).
@@ -155,10 +82,16 @@ impl Workbench {
         };
         drop(settings);
         let changes = model.run_save_participants(&participants);
-        for change in &changes {
-            self.send_model_edit(scheme, path, change, cx);
+        let changed = !changes.is_empty();
+        for change in changes {
+            // Only FinalNewLineParticipant edits through the shown editor (`executeEdits`); the others through the model.
+            let source = match super::model_events::edit_source(&change.reason) {
+                "insertFinalNewLine" => "insertFinalNewLine",
+                _ => "modelChange",
+            };
+            self.model_content_changed(Some(change), Cursor { moved: false, source, reveal: Reveal::Nothing }, cx);
         }
-        if !changes.is_empty() {
+        if changed {
             self.host.send_visible_ranges(&self.editors);
         }
     }
@@ -289,11 +222,11 @@ impl EntityInputHandler for Workbench {
         };
         let editor = self.editors.active_mut().expect("input goes to the active editor");
         let change = editor.type_replacing(text, previous, next, "type");
-        self.editor_edited(change, false, "keyboard", cx);
+        self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
         if self.overtype {
             let editor = self.editors.active_mut().expect("input goes to the active editor");
             let change = editor.overtype_composed(text);
-            self.editor_edited(change, false, "keyboard", cx);
+            self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
         }
     }
 
@@ -319,7 +252,7 @@ impl EntityInputHandler for Workbench {
         }
         let marked_start = utf16_column(&editor.document().lines[start.line], start.column);
         self.marked_text = (!new_text.is_empty()).then(|| marked_start..marked_start + new_text.encode_utf16().count());
-        self.editor_edited(change, false, "keyboard", cx);
+        self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
     }
 
     /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.

@@ -1,11 +1,9 @@
 #!/usr/bin/env bun
-// Checks that port/ledger.md's Work and Units tables agree; prints each disagreement and exits 1 if any.
+// Checks that the ledger's Work and Units tables agree (port/ledger.md, port/ledger/); prints each disagreement and exits 1 if any.
 // Run after editing the ledger: bun port/tools/ledger-check.ts
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readLedger } from './ledger.ts';
 
-const [head, unitsTable] = readFileSync(join(import.meta.dir, '../../port/ledger.md'), 'utf8').split('\n## Units');
-const rowsOf = (table: string) => table.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('|---')).slice(1);
+const { openWork, doneWork, units } = readLedger();
 
 const workStatuses = ['open', 'in progress', 'waiting on Artur', 'later', 'done', 'decided'];
 const unitStatuses = ['todo', 'stub', 'ported', 'verified', 'removed', 'n/a'];
@@ -15,10 +13,13 @@ const maxEvidence = 2000;
 const errors: string[] = [];
 
 const milestones = new Map<string, string>();
-for (const line of rowsOf(head.split('\n## Work')[1])) {
+for (const line of [...openWork, ...doneWork]) {
 	const [area, item, status] = line.slice(1, -1).split('|').map(cell => cell.trim());
 	if (!workStatuses.includes(status)) {
 		errors.push(`Work ${item}: unknown status "${status}"`);
+	}
+	if ((status === 'done') !== doneWork.includes(line)) {
+		errors.push(`Work ${item}: ${status}, so its row belongs in ${status === 'done' ? 'port/ledger/done.md' : 'port/ledger.md'}`);
 	}
 	if (area === 'Milestones') {
 		milestones.set(item.match(/^M\d+/)![0], status);
@@ -27,7 +28,7 @@ for (const line of rowsOf(head.split('\n## Work')[1])) {
 
 // Evidence may hold `|` (MOCHA_GREP alternations), so the row ends at the last cell.
 const unitsOf = new Map<string, string[]>();
-for (const line of rowsOf(unitsTable)) {
+for (const line of units) {
 	const match = line.match(/^\| (\S+) \| [^|]+ \| (M\d+)? ?\| (\S+) \| ([^|]*?) ?\| (.*) \|$/);
 	if (!match) {
 		errors.push(`unit row does not parse: ${line.slice(0, 80)}`);

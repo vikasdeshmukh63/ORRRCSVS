@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::workbench::auto_save::SaveReason;
+use crate::workbench::editor_options::CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE;
 use crate::workbench::text_input::SavePhase;
 
 const SOURCE_FIX_ALL: &str = "source.fixAll";
@@ -30,7 +31,7 @@ impl Workbench {
     /// `editor.codeActions.triggerOnFocusChange` and `files.autoSave` `afterDelay`, the active editor's `always`
     /// source kinds run, without exclusions.
     pub(in crate::workbench) fn trigger_code_actions_on_focus_change(&mut self, cx: &mut Context<Self>) {
-        if self.setting("editor.codeActions.triggerOnFocusChange") != true || self.setting("files.autoSave") != "afterDelay" {
+        if !self.global_editor_option(&CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE) || self.setting("files.autoSave") != "afterDelay" {
             return;
         }
         let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };

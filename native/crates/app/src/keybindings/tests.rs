@@ -51,6 +51,25 @@ fn resolve_key_with_arguments() {
     assert_eq!(result, Resolution::KbFound { command: "yes".into(), args: Some(args), bubble: false });
 }
 
+/// resolvedKeybindingItem.ts: a keybinding of lone modifiers dispatches on its single modifier dispatch chords.
+#[test]
+fn resolve_single_modifier_chord() {
+    let resolver = Resolver::new(vec![kb_item("shift shift", "quick open", None, None, true), kb_item("ctrl+shift", "nothing", None, None, true)], vec![]);
+    let pressed = |modifier: &str| resolver.resolve_dispatch(&context(&[]), &[modifier.to_string(), modifier.to_string()], &mut Vec::new());
+    assert_eq!(pressed("shift"), Resolution::KbFound { command: "quick open".into(), args: None, bubble: false });
+    assert_eq!(pressed("ctrl"), Resolution::NoMatchingKb);
+    assert_eq!(resolver.resolve(&context(&[]), &[], chord("shift")), Resolution::NoMatchingKb);
+    assert_eq!(resolver.lookup_keybindings("quick open").len(), 1);
+    assert_eq!(resolver.lookup_keybindings("nothing").len(), 0);
+}
+
+#[test]
+fn single_modifier_dispatch() {
+    let dispatch = |key: &str| parse_keybinding(key).iter().map(|chord| chord.single_modifier_dispatch()).collect::<Vec<_>>();
+    assert_eq!(dispatch("ctrl shift alt meta"), [Some("ctrl"), Some("shift"), Some("alt"), Some("meta")]);
+    assert_eq!(dispatch("shift+shift ctrl+shift alt+cmd a"), [Some("shift"), None, None, None]);
+}
+
 fn assert_removals(rules: Vec<Item>, expected: Vec<Item>) {
     assert_eq!(summary(&Resolver::handle_removals(rules)), summary(&expected));
 }

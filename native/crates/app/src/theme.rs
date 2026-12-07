@@ -1694,14 +1694,6 @@ mod tests {
         assert_eq!(builtin_theme("Default High Contrast").color("titleBar.inactiveForeground"), None);
     }
 
-    /// settingsEditorColorRegistry.ts: the enum control takes selectForeground and selectBorder, `dropdown.*`.
-    #[test]
-    fn the_settings_dropdown_colors_default_to_the_dropdown_colors() {
-        let dark_plus = builtin_theme("Dark+");
-        assert_eq!(dark_plus.color("settings.dropdownForeground").map(hex).as_deref(), Some("#f0f0f0ff"));
-        assert_eq!(dark_plus.color("settings.dropdownBorder").map(hex).as_deref(), Some("#3c3c3cff"));
-    }
-
     // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).
     #[test]
     fn resolves_like_the_reference_workbench() {

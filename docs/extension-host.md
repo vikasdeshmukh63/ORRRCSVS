@@ -27,20 +27,22 @@ The handshake is in `exthost/src/lib.rs::start`: the host sends Ready, the paren
 
 Two threads share the work for one window:
 
-- The `exthost-session` thread runs `app/src/main.rs::run_extension_host`. It owns the `exthost/src/session.rs::Session` and blocks in `exthost/src/session.rs::pump` on the host's next message.
+- The `exthost-session` thread runs `app/src/extension_host_start.rs::run_extension_host`. It owns the `exthost/src/session.rs::Session` and blocks in `exthost/src/session.rs::pump` on the host's next message.
 - The GPUI main thread owns the `Workbench`.
 
 Anything else that has work for the session (the workbench, a file watcher, a search) queues it and wakes the session with an `exthost/src/lib.rs::Waker`.
 
 ## Host calls the port answers
 
-A request from the host for `MainThreadX.$method` takes one of three paths:
+A request from the host for `MainThreadX.$method` takes one of three paths. `app/src/main_thread_commands.rs::route` names the path and the handler of every call the workbench serves; `exthost/src/session.rs::Session::forward` reads the path through `app/src/main_thread_commands.rs::path`, and a call without one stays with the session:
 
 1. The session answers it on its own thread. This is for state that needs no window: the disk and file watchers (`exthost/src/main_thread_files.rs`), settings (`exthost/src/main_thread_configuration.rs`), extension storage (`exthost/src/main_thread_storage.rs`), secrets (`exthost/src/main_thread_secret_state.rs`), workspace search (`exthost/src/main_thread_workspace.rs`).
-2. The workbench answers it while the session thread waits. This is for calls whose answer depends on the document state at that moment: `app/src/workbench/host_requests.rs::HOST_REQUESTS` lists them (open a document, apply an edit, set selections, the clipboard). They cross through `app/src/main_thread.rs::WorkbenchMainThread`.
-3. The session forwards it and goes on. The proxies named in the `forward` call of `run_extension_host` go to the main thread as `exthost/src/session.rs::ForwardedRequest`, and `app/src/main_thread_commands.rs::handle_host_request` answers them later with `exthost/src/session.rs::reply`. Most of the API is here: commands, languages, webviews, debug, SCM, terminals, tree views.
+2. The workbench answers it while the session thread waits. This is for calls whose answer depends on the document state at that moment: `Path::Blocking` in `route` (open a document, apply an edit, set selections, the clipboard). They cross through `app/src/main_thread.rs::WorkbenchMainThread`.
+3. The session forwards it and goes on. The calls `route` gives `Path::Forwarded` go to the main thread as `exthost/src/session.rs::ForwardedRequest`, and `app/src/main_thread_commands.rs::handle_host_request` answers them later with `exthost/src/session.rs::reply`. Most of the API is here: commands, languages, webviews, debug, SCM, terminals, tree views.
 
-A method that no path implements answers `undefined`, as a missing optional feature does upstream. The ledger row of the main thread class lists each such method that an extension can observe.
+A `Path::Observed` call takes path 1 and the workbench gets a copy (the Window log of console lines and errors).
+
+A method of a proxy `route` claims whole and that has no arm answers `Unknown method $bar on actor MainThreadFoo`, as rpcProtocol.ts `_doInvokeHandler` does. An upstream method the port does not implement yet answers `undefined` through `route`'s `not_ported`, and the ledger row of its main thread class lists it. A call the session serves and does not know answers `undefined` too.
 
 **Trap:** on path 2 the session thread blocks until the main thread answers (`app/src/main_thread.rs::ask`). A handler there must be short and must not wait for an answer from the host: the thread that reads the host is the one that waits. A save is the one exception. It runs format on save and dialogs, so it uses `app/src/main_thread.rs::ask_while_pumping`, which keeps the session sending and reading.
 
@@ -48,7 +50,7 @@ A method that no path implements answers `undefined`, as a missing optional feat
 
 `app/src/host_sync.rs::HostSync` is the workbench's only door to the host.
 
-- State: `send_changes`, `send_tabs`, `send_content_change` and their siblings tell the host about documents, editors and tabs, as `mainThreadDocumentsAndEditors.ts` does.
+- State: `send_changes`, `send_tabs`, `send_model_change` and their siblings tell the host about documents, editors and tabs, as `mainThreadDocumentsAndEditors.ts` does.
 - Requests: `app/src/host_sync.rs::call` returns a receiver for the answer. `app/src/host_sync.rs::call_cancellable` cancels the request in the host when the receiver is dropped.
 - Activation: `app/src/host_sync.rs::activate_by_event` sends one `$activateByEvent` per event and shares its answer.
 
@@ -64,7 +66,7 @@ The workbench does not need a running host to know what extensions contribute. `
 
 - Install, uninstall and update: `exthost/src/extension_management.rs`, against Open VSX (`exthost/src/gallery.rs`) with signature checks (`exthost/src/sign.rs`).
 - Which extensions run: enablement (`app/src/extension_enablement.rs`), workspace trust (`app/src/workspace_trust.rs`), proposed API (`exthost/src/proposed_api.rs`).
-- Restart: `app/src/workbench/extension_host_restart.rs` ends the host, disposes what it registered in the workbench, and starts a new session.
+- Restart: `app/src/workbench/extension_host_restart.rs` ends the host, disposes what it registered, and starts a new session. `app/src/workbench/extension_host_restart.rs::stop_extension_host` names each thing it clears (commands, language features, SCM, webview views, URL handlers, diagnostics). State of the host that it does not name survives the restart, so a feature that keeps host registrations adds its line there.
 
 ## Check a change
 

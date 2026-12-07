@@ -160,11 +160,12 @@ impl Registry {
             let default = schema.get("default").cloned();
             registry.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: None, schema });
         }
-        // Port addition (port/notes.md "Update feed"): upstream's channel is the build's quality.
+        // Port addition (port/notes.md "Update feed"): upstream's channel is the build's quality, so it is the default.
+        let channel = if stable { "latest" } else { "pre-release" };
         let schema = json!({
             "type": "string",
             "enum": ["latest", "pre-release"],
-            "default": "latest",
+            "default": channel,
             "scope": 1,
             "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of VSRustium.",
             "enumDescriptions": ["Receive only releases that are not marked as pre-release.", "Receive pre-releases too, and any newer release."],
@@ -172,7 +173,7 @@ impl Registry {
             "section": { "id": "update", "title": "Update", "order": 15 },
             "restricted": false,
         });
-        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!("latest")), source: None, schema });
+        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!(channel)), source: None, schema });
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },
@@ -635,6 +636,9 @@ mod tests {
         assert_eq!(default(&stable, "window.menuStyle"), Some(json!("native")));
         assert!(oss.properties.contains_key("extensions.autoRestart"));
         assert!(!stable.properties.contains_key("extensions.autoRestart"));
+        assert_eq!(default(&stable, "update.releaseChannel"), Some(json!("latest")));
+        assert_eq!(default(&oss, "update.releaseChannel"), Some(json!("pre-release")));
+        assert_eq!(oss.properties["update.releaseChannel"].schema["default"], "pre-release");
     }
 
     fn registry(properties: Value, defaults: &[Value]) -> Registry {

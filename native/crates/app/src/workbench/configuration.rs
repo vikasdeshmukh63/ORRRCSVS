@@ -251,15 +251,13 @@ impl Workbench {
 
     pub(super) fn model_creation_options(&self) -> Vec<CreationOptions> {
         let settings = self.settings.lock().unwrap();
-        let models = self.editors.editors.iter().chain(&self.editors.models);
-        models.map(|model| creation_options(&settings.configuration, &model.document().path, &model.document().language_id)).collect()
+        self.editors.all_editors().map(|model| creation_options(&settings.configuration, &model.document().path, &model.document().language_id)).collect()
     }
 
     /// modelService.ts `_updateModelOptions` for each model whose creation options changed.
     fn update_model_options(&mut self, before: Vec<CreationOptions>) {
         let after = self.model_creation_options();
-        let models = self.editors.editors.iter_mut().chain(&mut self.editors.models);
-        for ((model, old), new) in models.zip(before).zip(after) {
+        for ((model, old), new) in self.editors.all_editors_mut().zip(before).zip(after) {
             if old == new {
                 continue;
             }

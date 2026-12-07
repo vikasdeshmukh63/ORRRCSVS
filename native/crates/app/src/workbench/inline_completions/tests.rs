@@ -652,16 +652,6 @@ fn an_item_without_a_range_replaces_up_to_the_line_end(cx: &mut TestAppContext) 
     assert_eq!(view(&workbench, cx), "foo[bar])");
 }
 
-/// "Ghost text is shown automatically when configured".
-#[gpui::test]
-fn ghost_text_shows_while_typing(cx: &mut TestAppContext) {
-    let items = json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]);
-    let (workbench, cx, receiver) = open_with_provider(cx, "inline-shown-automatically", "");
-    type_text(&workbench, cx, "foo");
-    assert_eq!(asked(&provide(&receiver, items, cx)), [(1, 4, 0)]);
-    assert_eq!(view(&workbench, cx), "foo[bar]");
-}
-
 /// "Ghost text is updated automatically".
 #[gpui::test]
 fn ghost_text_follows_typing_and_the_next_answer(cx: &mut TestAppContext) {

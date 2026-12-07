@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::links::{end_after, tracked};
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, expand_tabs, utf16_column};
 use crate::editor::in_place_replace::DEFAULT_WORD_REGEXP;
@@ -162,7 +164,7 @@ impl Workbench {
         let change = editor.execute_edits_in_last_undo_group(edits, EditReason::Unknown("linkedEditing"));
         self.linked_editing.ignore_change = true;
         if let Some(change) = change {
-            self.editor_edited(Some(change), false, "linkedEditing", cx);
+            self.model_content_changed(Some(change), Cursor { moved: false, source: "linkedEditing", reveal: Reveal::All }, cx);
         }
         self.linked_editing.ignore_change = false;
     }
@@ -321,7 +323,7 @@ impl Workbench {
     fn execute_linked_editing_provider(&mut self, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let uri = args.first().cloned().unwrap_or(Value::Null);
         let position = args.get(1).cloned().unwrap_or(Value::Null);
-        let language = self.editors.editors.iter().find(|editor| editor.document().uri() == uri).map(|editor| editor.document().language_id.clone()).unwrap_or_default();
+        let language = self.editors.all_editors().find(|editor| editor.document().uri() == uri).map(|editor| editor.document().language_id.clone()).unwrap_or_default();
         let candidate = Candidate { uri: &uri, language: &language };
         let handles: Vec<u64> = self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| registration.handle).collect();
         let caller = self.host.caller();

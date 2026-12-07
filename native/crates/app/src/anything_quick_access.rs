@@ -10,7 +10,7 @@ use regex::Regex;
 use config::workspace::Workspace;
 
 use crate::filters::Matches;
-use crate::fuzzy_scorer::{self, FuzzyScorerCache, PreparedQuery, ScorerItem};
+use crate::fuzzy_scorer::{self, FuzzyScorerCache, ItemScore, PreparedQuery, ScorerItem};
 use crate::quick_input::path_label;
 
 /// `AnythingQuickAccessProvider.MAX_RESULTS`, also the `maxResults` of its file search.
@@ -117,12 +117,12 @@ pub struct FileEntry {
 
 /// `getFileSearchResults` over the file list the query cache loaded: the first value of a multi-value query
 /// searches, the full query again when that hits the result limit.
-pub fn file_search_results(files: &[FileEntry], query: &PreparedQuery, cache: &mut FuzzyScorerCache) -> Vec<PathBuf> {
+pub fn file_search_results(files: &[FileEntry], query: &PreparedQuery) -> Vec<PathBuf> {
     let multiple = query.values.as_ref().filter(|values| values.len() > 1);
     let file_pattern = multiple.map_or(&query.piece.original, |values| &values[0].original);
-    let (mut results, limit_hit) = sorted_file_search(files, file_pattern, cache);
+    let (mut results, limit_hit) = sorted_file_search(files, file_pattern);
     if limit_hit && multiple.is_some() {
-        let (additional, _) = sorted_file_search(files, &query.piece.original, cache);
+        let (additional, _) = sorted_file_search(files, &query.piece.original);
         for path in additional {
             if !results.contains(&path) {
                 results.push(path);
@@ -133,14 +133,32 @@ pub fn file_search_results(files: &[FileEntry], query: &PreparedQuery, cache: &m
 }
 
 /// rawSearchService.ts `doSortedSearch` from the cache: `isFilePatternMatch`, then the `maxResults` best by
-/// `FileMatchItemAccessor`.
-fn sorted_file_search(files: &[FileEntry], file_pattern: &str, cache: &mut FuzzyScorerCache) -> (Vec<PathBuf>, bool) {
+/// `FileMatchItemAccessor`. Each match is scored once, and only the best `maxResults` are sorted (`arrays.top`).
+fn sorted_file_search(files: &[FileEntry], file_pattern: &str) -> (Vec<PathBuf>, bool) {
     let query = fuzzy_scorer::prepare_query(file_pattern);
-    let mut matches: Vec<&FileEntry> = files.iter().filter(|file| search::file_search::fuzzy_contains(&file.relative_path, &query.piece.normalized_lowercase)).collect();
+    let mut matches = Vec::new();
+    for file in files {
+        if search::file_search::fuzzy_contains(&file.relative_path, &query.piece.normalized_lowercase) {
+            let item = file_match_item(file);
+            matches.push(ScoredFile { index: matches.len(), item, score: fuzzy_scorer::score_item_uncached(&item, &query, true), path: &file.path });
+        }
+    }
+    // The index breaks ties, so the unstable selection keeps the order a stable sort gives.
+    let compare = |a: &ScoredFile, b: &ScoredFile| fuzzy_scorer::compare_item_scores(&a.item, &a.score, &b.item, &b.score, &query).then(a.index.cmp(&b.index));
     let limit_hit = matches.len() > MAX_RESULTS;
-    matches.sort_by(|a, b| fuzzy_scorer::compare_items_by_fuzzy_score(&file_match_item(a), &file_match_item(b), &query, true, cache));
-    matches.truncate(MAX_RESULTS);
+    if limit_hit {
+        matches.select_nth_unstable_by(MAX_RESULTS, compare);
+        matches.truncate(MAX_RESULTS);
+    }
+    matches.sort_unstable_by(compare);
     (matches.into_iter().map(|file| file.path.clone()).collect(), limit_hit)
+}
+
+struct ScoredFile<'a> {
+    index: usize,
+    item: ScorerItem<'a>,
+    score: ItemScore,
+    path: &'a PathBuf,
 }
 
 /// `FileMatchItemAccessor`: `basename` and `dirname` of the relative path; dirname is "." for a bare name and "/"
@@ -189,7 +207,7 @@ pub fn file_picks(files: &[FileEntry], query: &PreparedQuery, history: &[FilePic
         pick.description_highlights = if pick.description.is_empty() { Vec::new() } else { vec![0..pick.description.chars().count()] };
         return vec![pick];
     }
-    let mut results = file_search_results(files, query, cache);
+    let mut results = file_search_results(files, query);
     if let Some(relative) = relative_path_results(query, &workspace.iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.path.as_path()).collect::<Vec<_>>()) {
         results.retain(|path| !relative.contains(path));
         results.extend(relative);

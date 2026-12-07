@@ -6,6 +6,7 @@ use gpui::{Context, Div, InteractiveElement, MouseButton, MouseDownEvent, MouseM
 
 use super::Workbench;
 use super::editor_view::MouseDown;
+use super::model_events::Cursor;
 use crate::editor::{Position, Reveal, Selection};
 
 impl Workbench {
@@ -51,6 +52,7 @@ impl Workbench {
                 Reveal::All
             }
         };
-        self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
     }
 }

@@ -10,6 +10,9 @@ use gpui::{ClipboardItem, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::editor_options::MULTI_CURSOR_MODIFIER;
+use super::model_events::{Cursor, edit_source};
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::auto_closing::{self, AutoClose};
 use crate::editor::auto_indent::{AutoIndent, Strategy};
@@ -221,7 +224,7 @@ impl Workbench {
             self.commands.register(id, move |workbench, _, _, cx| {
                 let Some(editor) = workbench.editors.active_mut().filter(|editor| editor.selection_anchor.is_some()) else { return Outcome::done() };
                 command(editor);
-                workbench.host.send_selection(editor, "api");
+                workbench.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
                 cx.notify();
                 Outcome::done()
             });
@@ -282,13 +285,15 @@ impl Workbench {
             if let Some(editor) = workbench.editors.active_mut() {
                 let before = editor.selections.clone();
                 let reveal = editor.column_selection_mode_changed(on);
-                workbench.cursors_changed(before, reveal, "keyboard", cx);
+                let moved = editor.selections != before;
+                workbench.cursor_position_changed(Cursor { moved, source: "keyboard", reveal }, cx);
             }
             cx.notify();
             Outcome::done()
         });
         self.commands.register("workbench.action.toggleMultiCursorModifier", |workbench, _, _, cx| {
-            let next = if workbench.multi_cursor_modifier_is_cmd() { "alt" } else { "ctrlCmd" };
+            // toggleMultiCursorModifier.ts reads `configurationService.getValue('editor')`, no `[lang]` block.
+            let next = if workbench.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" { "alt" } else { "ctrlCmd" };
             workbench.update_setting("editor.multiCursorModifier", json!(next));
             cx.notify();
             Outcome::done()
@@ -434,8 +439,8 @@ impl Workbench {
             if let Some(outcome) = self.input_text_command(command, window, cx) {
                 return outcome;
             }
-            // The browser's copy of the selected markdown text; a cut of it, which cannot be edited, does nothing.
-            let selected = self.markdown_selected_text();
+            // The browser's copy of the selected text; a cut of it, which cannot be edited, does nothing.
+            let selected = self.text_selection.to_text();
             if !cut && !selected.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
             }
@@ -619,7 +624,8 @@ impl Workbench {
     fn editor_command_ran(&mut self, change: Option<ContentChanged>, selections_before: Vec<Selection>, cx: &mut Context<Self>) -> Outcome {
         let moved = self.editors.active().is_some_and(|editor| editor.selections != selections_before);
         self.marked_text = None;
-        self.editor_edited(change, moved, "keyboard", cx);
+        let source = change.as_ref().map_or("keyboard", |change| edit_source(&change.reason));
+        self.model_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
         Outcome::Ready(Ok(Value::Null))
     }
 

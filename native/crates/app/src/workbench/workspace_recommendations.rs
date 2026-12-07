@@ -10,6 +10,8 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::{Position, Selection, VerticalReveal};
 use crate::extension_recommendations as recommendations;
@@ -267,7 +269,7 @@ impl Workbench {
         let Some(editor) = self.editors.active_mut() else { return };
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(self.editors.active().expect("just opened"), "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         cx.notify();
     }
 }

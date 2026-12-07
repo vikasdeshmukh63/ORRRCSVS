@@ -475,8 +475,7 @@ impl KeyboardMapper {
         Some(format!("{}{code}", with_modifiers(chord.modifiers(), ["ctrl+", "shift+", "alt+", "meta+"], "", "")))
     }
 
-    /// `_getSingleModifierChordDispatch`; the port has no single modifier keybindings (`shift shift`) yet.
-    #[cfg(test)]
+    /// `_getSingleModifierChordDispatch`: the dispatch string of a modifier key pressed alone, for `shift shift`.
     pub fn single_modifier_dispatch(&self, chord: &ScanCodeChord) -> Option<&'static str> {
         let name = SCAN_CODE_INFO[chord.scan_code].0;
         match (chord.ctrl, chord.shift, chord.alt, chord.meta) {

@@ -82,3 +82,81 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
+
+/// Leaves dirty `a.txt` in its group and opens `b.txt` in a new active group.
+fn open_b_in_another_group(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, dir: &Path) {
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.has_several_groups()));
+    assert!(a_is_dirty(workbench, cx, dir));
+}
+
+/// The shutdown auto saves a dirty file whose only editor is in a group other than the active one.
+#[gpui::test]
+fn auto_save_saves_a_file_in_another_group_before_the_shutdown(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "onWindowChange", "files.hotExit": "off" }"#);
+    open_b_in_another_group(&workbench, cx, &dir);
+    assert!(quit(&workbench, cx));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+}
+
+/// Don't Save reverts a dirty file whose only editor is in a group other than the active one.
+#[gpui::test]
+fn dont_save_reverts_a_file_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off" }"#);
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    open_b_in_another_group(&workbench, cx, &dir);
+    assert!(quit(&workbench, cx));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+}
+
+/// fileCommands.ts `saveAll`: `editorService.saveAll` saves the dirty editors of every group.
+#[gpui::test]
+fn save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    open_b_in_another_group(&workbench, cx, &dir);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.saveAll", vec![], window, cx));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+}
+
+/// mainThreadWorkspace.ts `$saveAll`.
+#[gpui::test]
+fn the_hosts_save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    open_b_in_another_group(&workbench, cx, &dir);
+    workbench.update(cx, |workbench, cx| _ = workbench.save_all(false, cx));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+}
+
+/// mainThreadEditors.ts `_workbench.revertAllDirty` reverts `workingCopyService.dirtyWorkingCopies`, whatever their group.
+#[gpui::test]
+fn revert_all_dirty_reverts_a_file_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    open_b_in_another_group(&workbench, cx, &dir);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_workbench.revertAllDirty", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+}
+
+/// window.ts `updateDocumentEdited` follows `workingCopyService.hasDirty`, whatever the dirty file's group.
+#[gpui::test]
+fn the_window_is_edited_while_a_file_in_another_group_is_dirty(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    open_b_in_another_group(&workbench, cx, &dir);
+    let edited = workbench.update_in(cx, |workbench, window, _| {
+        workbench.sync_window_title(window);
+        workbench.lifecycle.document_edited
+    });
+    assert!(edited);
+}

@@ -2,27 +2,22 @@
 //! `startExtensionHosts`): the host is told to terminate, what it registered in the workbench is disposed as each
 //! MainThread* `dispose` does, and a new host starts with the window's current extensions, settings and storage.
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::channel;
-
 use config::configuration::Overrides;
+use exthost::WakingSender;
 use exthost::extension_development::ExtensionDevelopment;
-use exthost::extension_management::{WindowExtensions, add_user_extensions};
-use exthost::main_thread_storage::MainThreadStorage;
+use exthost::extension_management::add_user_extensions;
 use exthost::scan::ScannedExtension;
 use exthost::session::ForwardedRequest;
-use exthost::{Inbox, Runtime, WakingSender};
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{App, Context, PromptLevel, Task, Window};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Workbench;
 use super::host_requests::uri_parts;
 use crate::commands::Outcome;
-use crate::host_sync::HostSync;
-use crate::main_thread::{HostRequest, WorkbenchMainThread};
+use crate::extension_host_start::HostStart;
+use crate::main_thread::HostRequest;
 use crate::markers::ReadOptions;
 
 
@@ -98,8 +93,8 @@ impl Workbench {
     /// `startExtensionHosts`: a new host with the window's extensions to run.
     pub(super) fn start_extension_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let extensions = self.extensions_to_run();
-        self.set_running_extensions_after_restart(extensions.clone(), cx);
-        self.start_extension_host(extensions, window, cx);
+        self.set_running_extensions_after_restart(extensions, cx);
+        self.start_extension_host(window, cx);
     }
 
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
@@ -167,73 +162,21 @@ impl Workbench {
         self.configuration_changed(&change, before, cx);
     }
 
-    /// The channels, session thread and workbench loops of a new host, as main.rs starts the first one.
-    fn start_extension_host(&mut self, extensions: Vec<ScannedExtension>, window: &mut Window, cx: &mut Context<Self>) {
-        // A host process needs bun and a built app root, and its threads would wake the test scheduler.
-        if cfg!(test) {
+    /// A new host for the window's running extensions; the old one's documents, editors and tabs are sent again.
+    fn start_extension_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(launch) = self.host_launch.clone() else {
             self.extension_host_started(cx);
             return;
-        }
-        let (status, mut status_lines) = unbounded::<String>();
-        let (host_sender, host_receiver) = channel();
-        let (request_sender, requests) = unbounded::<ForwardedRequest>();
-        let (reply_sender, replies) = channel();
-        let inbox = Inbox::default();
-        let reply_sender = WakingSender::new(reply_sender, inbox.waker());
-        let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
-        let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
-        let window_extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: extensions.clone(), proposed_api: self.proposed_api.clone() };
-        let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages: host_receiver, waiting: Vec::new(), content_providers: Default::default(), extensions: window_extensions };
-        let mut host = HostSync::new(WakingSender::new(host_sender, inbox.waker()));
+        };
+        let (start, mut host) = HostStart::new(self.theme.kind, &self.languages);
         host.configuration_scopes = self.host.configuration_scopes;
         host.untitled_names_from_content = self.host.untitled_names_from_content;
         host.search_tabs = std::mem::take(&mut self.host.search_tabs);
         host.terminal_tabs = std::mem::take(&mut self.host.terminal_tabs);
-        host.send_color_theme(self.theme.kind);
-        host.send_language_ids(&self.languages);
         self.host = host;
         self.send_host_changes();
-
-        let runtime = if std::env::args().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
-        let app_root = self.app_root.clone();
-        let settings = self.settings.clone();
-        let user_data = settings.lock().unwrap().user_home().parent().expect("the user home is <user data>/User").to_path_buf();
-        let storage = MainThreadStorage { profile: self.profile_storage.clone(), workspace: self.workspace_storage.clone() };
-        let trusted = self.workspace_trust.is_trusted();
-        let workspace = self.workspace().cloned();
-        let window_closed = Arc::new(AtomicBool::new(false));
-        let (session_ended, ended) = futures::channel::oneshot::channel::<()>();
-        self.watch_session_end(window_closed.clone(), inbox.waker(), ended, cx);
         let development = self.development_without_tests();
-        let host_debug = self.extension_host_debug.clone();
-        let start = self.extension_host_started(cx);
-        std::thread::Builder::new()
-            .name("exthost-session".into())
-            .spawn(move || {
-                let started = crate::run_extension_host(runtime, app_root, extensions, settings, storage, trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, inbox, &status, &window_closed);
-                if let Err(error) = started {
-                    let _ = status.unbounded_send(format!("extension host failed: {error:#}"));
-                }
-                let _ = session_ended.send(());
-            })
-            .expect("spawn exthost session thread");
-        serve_host_requests(requests, reply_sender, window, cx);
-        serve_main_thread_requests(main_thread_requests, window, cx);
-        cx.spawn_in(window, async move |workbench, cx| {
-            while let Some(line) = status_lines.next().await {
-                eprintln!("{line}");
-                if line == crate::EXITED_LINE {
-                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
-                }
-                if line.starts_with(crate::HANDSHAKE_PREFIX) {
-                    let _ = workbench.update(cx, |workbench, _| {
-                        workbench.host.installed_extensions_registered = true;
-                        workbench.store_custom_editors_memento();
-                    });
-                }
-            }
-        })
-        .detach();
+        drop(self.spawn_extension_host(start, launch, development, window, cx));
     }
 }
 
@@ -296,19 +239,16 @@ pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, re
 pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
-            // The host awaits a save through its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
-            if (request.proxy.as_str(), request.method.as_str()) == ("MainThreadDocuments", "$trySaveDocument") {
-                let saved = workbench.update(cx, |workbench, cx| workbench.try_save_document(&request.args[0], cx));
-                let result = match saved {
-                    Ok(Ok(saved)) => Ok(json!(saved.await == Ok(true))),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(exthost::main_thread::serialized_error("Canceled")),
-                };
-                let _ = request.reply.send(result);
-                continue;
-            }
-            let result = workbench.update_in(cx, |workbench, window, cx| workbench.host_request(&request.proxy, &request.method, &request.args, window, cx));
-            let _ = request.reply.send(result.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))));
+            let HostRequest { proxy, method, args, reply } = request;
+            // A blocking call's answer goes back through `reply`, never by its `req`.
+            let request = ForwardedRequest { req: 0, proxy, method, args };
+            let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) {
+                Ok(Outcome::Ready(result)) => result,
+                // A save waits on its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
+                Ok(Outcome::Pending(pending)) => pending.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))),
+                Err(_) => Err(exthost::main_thread::serialized_error("Canceled")),
+            };
+            let _ = reply.send(result);
         }
     })
     .detach();

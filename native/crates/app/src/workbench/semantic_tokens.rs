@@ -190,7 +190,7 @@ impl Workbench {
         let fired = |model: &SharedModel, method: &str| {
             let document = &model.borrow().document;
             let candidate = Candidate { uri: &document.uri(), language: &document.language_id };
-            self.language_features.ordered(method, &candidate).iter().any(|registration| registration.args.get(3) == Some(&json!(event_handle)))
+            self.language_features.ordered(method, &candidate).iter().any(|registration| registration.event_handle == Some(event_handle))
         };
         let document: Vec<String> = self.semantic_tokens.watchers.iter().filter(|(_, watcher)| watcher.model.upgrade().is_some_and(|model| fired(&model, DOCUMENT_REGISTER))).map(|(uri, _)| uri.clone()).collect();
         let range = self.editors.active().is_some_and(|editor| fired(&editor.model, RANGE_REGISTER));
@@ -232,7 +232,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        let first = |method| self.language_features.ordered(method, &candidate).first().map(|registration| (registration.handle, legend(&registration.args[2])));
+        let first = |method| self.language_features.ordered(method, &candidate).first().map(|registration| (registration.handle, legend(&registration.metadata)));
         let (document, range) = (first(DOCUMENT_REGISTER), first(RANGE_REGISTER));
         let end_column = editor.document().lines[line].encode_utf16().count() + 1;
         let line_range = json!({ "startLineNumber": line + 1, "startColumn": 1, "endLineNumber": line + 1, "endColumn": end_column });
@@ -463,7 +463,7 @@ impl Workbench {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Some(registration) = self.language_features.registration(handle) else { return Vec::new() };
-                entry.insert(SemanticTokensProviderStyling::new(legend(&registration.args[2])))
+                entry.insert(SemanticTokensProviderStyling::new(legend(&registration.metadata)))
             }
         };
         let theme = &self.theme.semantic;
@@ -681,7 +681,7 @@ impl Workbench {
 
     /// `getLegend()`: the legend the provider registered with.
     fn legend_value(&self, handle: u64) -> Value {
-        self.language_features.registration(handle).map_or(Value::Null, |registration| registration.args[2].clone())
+        self.language_features.registration(handle).map_or(Value::Null, |registration| registration.metadata.clone())
     }
 }
 

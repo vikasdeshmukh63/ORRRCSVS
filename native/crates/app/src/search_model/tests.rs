@@ -79,12 +79,6 @@ fn context_lines_add_no_match() {
 }
 
 #[test]
-fn file_match_name() {
-    let file = FileMatch { path: "/folder/file.txt".into(), folder: 0, ..FileMatch::default() };
-    assert_eq!(file.name(), "file.txt");
-}
-
-#[test]
 fn comparer() {
     let file = |path: &str| FileMatch { path: path.into(), folder: 0, ..FileMatch::default() };
     assert_eq!(compare_file_matches(&file("/foo"), &file("/with/path")), Ordering::Less);

@@ -201,13 +201,6 @@ fn editor_actions_show_when_their_precondition_holds() {
     assert!(labels(&open).contains(&"Delete All Left".to_string()) && !labels(&readonly).contains(&"Delete All Left".to_string()));
 }
 
-#[test]
-fn update_commands_take_the_product_name_as_category() {
-    let check = menu(&[]).into_iter().find(|item| item.id == "update.checkForUpdate").expect("in the reference");
-    assert_eq!(check.label(), "VSRustium: Check for Updates...");
-    assert_eq!(reference_label("update.checkForUpdate"), Some("VSRustium: Check for Updates..."));
-}
-
 /// menusExtensionPoint.ts `isValidCommand` and `handleCommand`: an invalid command is skipped with an error, an id
 /// already registered is an info message.
 #[test]

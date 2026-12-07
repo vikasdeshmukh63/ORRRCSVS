@@ -68,3 +68,14 @@ fn an_extension_language_configuration_applies_until_unregistered(cx: &mut TestA
     assert_eq!(enter(&workbench, cx), ["/**", ""]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// rpcProtocol.ts `_doInvokeHandler`: a method the actor does not have is an error, not `undefined`.
+#[gpui::test]
+fn an_unknown_method_of_a_routed_proxy_answers_an_error(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadStatusBar", "$bar", &[], window, cx));
+    assert_eq!(answer, Err(exthost::main_thread::serialized_error("Unknown method $bar on actor MainThreadStatusBar")));
+}

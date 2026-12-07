@@ -22,6 +22,7 @@ use crate::commands::Outcome;
 use crate::editor::{MODAL_GROUP, is_panel_group};
 use crate::editor_grid::{Direction, EditorGrid, GridSash, GroupLayout, Orientation, SashId, SplitSizing};
 use crate::split_view::SashState;
+use super::transition::{Transition, ease_out, next_frame};
 
 /// What the code editor of a group that is not the active one keeps between frames; swapped with the
 /// workbench's fields when the group becomes active.
@@ -99,6 +100,8 @@ pub(super) struct EditorGroups {
     really_active: Option<u32>,
     /// editorDropTarget.ts: the group a dragged tab is over and the side it would split, `None` to move into it.
     drop_target: Option<(u32, Option<Direction>)>,
+    /// The drop overlay shown, editor group's or view pane's, and its rect's move.
+    drop_overlay: std::cell::RefCell<Option<(gpui::ElementId, Transition<4>)>>,
     /// The tab being dragged, from the drag's start to its release (auxiliary_windows.rs `cross_window_drag`).
     pub(super) dragged_tab: Option<DraggedTab>,
     /// Each group's tab bars' scrolling, by group and `upper` bar; read while drawing.
@@ -1085,20 +1088,20 @@ impl Workbench {
         let title_height = if self.editors.group_tabs(group).0.is_empty() { 0. } else { 32. };
         let target = self.editor_groups.drop_target.filter(|(over, _)| *over == group && cx.has_active_drag());
         let prefer_vertical = self.side_by_side_direction() == Direction::Right;
-        let overlay = target.map(|(_, direction)| {
-            let fill = div().absolute().bg(self.color("editorGroup.dropBackground"));
-            let fill = match self.theme.color("activeContrastBorder") {
-                Some(border) => fill.border_2().border_dashed().border_color(border),
-                None => fill,
-            };
-            let area = div().absolute().left_0().right_0().bottom_0().top(px(title_height));
-            area.child(match direction {
-                None => fill.inset_0(),
-                Some(Direction::Up) => fill.top_0().left_0().right_0().h_1_2(),
-                Some(Direction::Down) => fill.bottom_0().left_0().right_0().h_1_2(),
-                Some(Direction::Left) => fill.top_0().bottom_0().left_0().w_1_2(),
-                Some(Direction::Right) => fill.top_0().bottom_0().right_0().w_1_2(),
-            })
+        let rect = target.map(|(_, direction)| match direction {
+            None => [0., 0., 1., 1.],
+            Some(Direction::Up) => [0., 0., 1., 0.5],
+            Some(Direction::Down) => [0., 0.5, 1., 0.5],
+            Some(Direction::Left) => [0., 0., 0.5, 1.],
+            Some(Direction::Right) => [0.5, 0., 0.5, 1.],
+        });
+        let fill = div().bg(self.color("editorGroup.dropBackground"));
+        let fill = match self.theme.color("activeContrastBorder") {
+            Some(border) => fill.border_2().border_dashed().border_color(border),
+            None => fill,
+        };
+        let overlay = self.drop_overlay(("group-drop-overlay", group as usize).into(), rect, fill).map(|overlay| {
+            div().absolute().left_0().right_0().bottom_0().top(px(title_height)).child(overlay)
         });
         body.id(("group-drop", group as usize))
             .on_drag_move::<DraggedTab>(cx.listener(move |workbench, event: &DragMoveEvent<DraggedTab>, _, cx| {
@@ -1117,6 +1120,35 @@ impl Workbench {
                 workbench.drop_external_paths(paths.paths().to_vec(), target, window, cx);
             }))
             .children(overlay)
+    }
+
+    /// editordroptarget.css, paneview.css: drop overlay `key` with `fill` at `rect` (left, top, width and height as
+    /// fractions of its area) fades in over 150ms, and moves to a new rect over 70ms, both ease-out; `None` hides it.
+    pub(super) fn drop_overlay(&self, key: gpui::ElementId, rect: Option<[f32; 4]>, fill: Div) -> Option<gpui::AnyElement> {
+        let mut shown = self.editor_groups.drop_overlay.borrow_mut();
+        let Some(rect) = rect else {
+            // The render that takes an overlay away forgets it, so the next one starts where it shows.
+            if shown.as_ref().is_some_and(|(shown_key, _)| *shown_key == key) {
+                *shown = None;
+            }
+            return None;
+        };
+        let now = std::time::Instant::now();
+        let animate = !self.is_motion_reduced();
+        let mut transition = match shown.take() {
+            Some((shown_key, transition)) if shown_key == key => transition,
+            _ => Transition::new(rect, std::time::Duration::from_millis(70), ease_out, now),
+        };
+        transition.set(rect, now, animate);
+        *shown = Some((key.clone(), transition));
+        let [left, top, width, height] = transition.value(now);
+        let relative = gpui::relative;
+        let overlay = fill.absolute().left(relative(left)).top(relative(top)).w(relative(width)).h(relative(height)).when(transition.moving(now), |overlay| overlay.child(next_frame()));
+        if !animate {
+            return Some(overlay.into_any_element());
+        }
+        let fade = gpui::Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out);
+        Some(gpui::AnimationExt::with_animation(overlay, key, fade, |overlay, delta| overlay.opacity(delta)).into_any_element())
     }
 
     /// `getSplitDirection` for the pointer over a group's drop area (below its tabs).
@@ -1212,7 +1244,6 @@ impl Workbench {
         let vertical = sash.orientation == Orientation::Horizontal;
         let grid = self.editor_groups.grid.as_ref().expect("sashes are drawn with the grid");
         let active = self.editor_groups.hovered_sash.as_ref() == Some(&sash.id) || grid.dragged_sash().is_some_and(|(dragged, _)| dragged == sash.id);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let cursor = match (vertical, sash.state) {
             (true, SashState::AtMinimum) => CursorStyle::ResizeRight,
             (true, SashState::AtMaximum) => CursorStyle::ResizeLeft,
@@ -1222,24 +1253,24 @@ impl Workbench {
             (false, _) => CursorStyle::ResizeRow,
         };
         let (hovered, pressed) = (sash.id.clone(), sash.id.clone());
+        let id = gpui::ElementId::Name(format!("group-sash-{:?}", sash.id).into());
+        // `--vscode-sash-hover-size`, centered in the sash.
+        let (size, hover) = (self.sash_size(), self.sash_hover_size());
+        // modernUI roundedCorners.css: the highlight's ends are rounded by half its size.
+        let highlight = div().absolute().rounded(px(hover / 2.));
+        let highlight = match vertical {
+            true => highlight.top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)),
+            false => highlight.left_0().right_0().top(px((size - hover) / 2.)).h(px(hover)),
+        };
         div()
-            .id(gpui::ElementId::Name(format!("group-sash-{:?}", sash.id).into()))
+            .id(id.clone())
             .absolute()
             .left(px(sash.rect.x))
             .top(px(sash.rect.y))
             .w(px(sash.rect.width))
             .h(px(sash.rect.height))
             .cursor(cursor)
-            .when(active, |element| {
-                // `--vscode-sash-hover-size`, centered in the sash.
-                let (size, hover) = (self.sash_size(), self.sash_hover_size());
-                // modernUI roundedCorners.css: the highlight's ends are rounded by half its size.
-                let highlight = div().absolute().rounded(px(hover / 2.)).bg(hover_border);
-                element.child(match vertical {
-                    true => highlight.top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)),
-                    false => highlight.left_0().right_0().top(px((size - hover) / 2.)).h(px(hover)),
-                })
-            })
+            .children(self.sash_highlight(id, active, highlight))
             .on_hover(cx.listener(move |workbench, over: &bool, window, cx| {
                 let sashes = &mut workbench.editor_groups;
                 if !*over {
@@ -1348,4 +1379,4 @@ mod locked_groups;
 mod part_state;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

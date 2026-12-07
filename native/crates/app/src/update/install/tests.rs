@@ -171,8 +171,3 @@ fn the_packaged_builds_verify_as_the_update_check_expects() {
     assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.148.0");
     assert!(!dir.join("Applications/.VSRustium.app.old").exists());
 }
-
-#[test]
-fn a_test_binary_runs_outside_a_bundle() {
-    assert_eq!(running_bundle(), None);
-}

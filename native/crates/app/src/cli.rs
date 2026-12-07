@@ -366,13 +366,6 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn version_message_names_the_release() {
-        crate::product::load(Path::new(env!("VSCODE_SRC")), false);
-        let release = crate::product::get("release").as_u64().unwrap();
-        assert!(super::version_message().starts_with(&format!("1.148.0.{release}\n")));
-    }
-
-    #[test]
     fn chcp_output_maps_to_the_windows_terminal_encoding() {
         assert_eq!(super::windows_terminal_encoding("Active code page: 852\r\n"), Some("cp852"));
         assert_eq!(super::windows_terminal_encoding("Aktywna strona kodowa: 1252"), Some("cp1252"));

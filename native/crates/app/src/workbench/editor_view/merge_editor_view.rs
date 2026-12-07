@@ -18,6 +18,7 @@ use crate::editor::{EditReason, OpenEditor, Position, TextDocument, VerticalReve
 use crate::menus::MenuAction;
 use crate::merge_editor::{DocumentRangeMap, Input, InputData, LAYOUT_KEY, Layout, LineEdit, MERGE_EDITOR_SCHEME, MergeInput, MergeModel, SHOW_NON_CONFLICTING_KEY, State, ViewZones, Zone, ZoneKind, ZoneOptions, text_edit, text_of};
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::workbench::editor_options::FONT_SIZE;
 use crate::workbench::host_requests::uri_parts;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 
@@ -764,7 +765,7 @@ impl Workbench {
 
     /// conflictActions.ts `_getLayoutInfo`: 90% of the editor font size.
     fn merge_code_lens_font_size(&self) -> f32 {
-        let font_size = self.setting("editor.fontSize").as_f64().unwrap_or(12.) as f32 * self.editor_zoom.multiplier();
+        let font_size = self.global_editor_option(&FONT_SIZE) * self.editor_zoom.multiplier();
         (font_size * 0.9).floor()
     }
 
@@ -1102,7 +1103,7 @@ impl Workbench {
     }
 
     fn merge_base_lines(&self, model: &MergeModel, editor: &OpenEditor, zones: &[Zone], scroll_top: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let metrics = EditorMetrics::measure(window, editor.document().lines.len(), super::LineNumbers::On, self.editor_zoom.multiplier());
+        let metrics = EditorMetrics::measure(window, self.editor_font(editor, window), editor.document().lines.len(), super::LineNumbers::On);
         let line_height = metrics.line_height;
         let content_left = metrics.content_left();
         let height = self.editors.viewport.height;
@@ -1151,7 +1152,7 @@ impl Workbench {
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .font_family(super::EDITOR_FONT)
+            .font_family(metrics.font_family)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .bg(self.color("editor.background"))

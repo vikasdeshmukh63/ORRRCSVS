@@ -17,6 +17,7 @@ use super::unsupported_settings::{ParsedSetting, parse_settings, settings_file_t
 use crate::commands::Outcome;
 use crate::editor::{EditReason, OpenEditor, Position, Selection};
 use crate::menus::MenuAction;
+use crate::workbench::editor_options::GLYPH_MARGIN;
 
 /// `toggleEditPreferencesForMouseMoveDelayer`.
 const MOUSE_MOVE_DELAY: Duration = Duration::from_millis(75);
@@ -103,7 +104,7 @@ impl Workbench {
     /// The line (1-based) of `editor`'s pencil, if one shows: the pointer's, else the cursor's unless the pointer's
     /// hid it (`showEditPreferencesWidget` with glyph margins on).
     pub(in crate::workbench) fn edit_setting_line(&self, editor: &OpenEditor) -> Option<usize> {
-        if self.setting("editor.glyphMargin") == json!(false) {
+        if !self.editor_option(editor, &GLYPH_MARGIN) {
             return None;
         }
         let state = &self.edit_setting;

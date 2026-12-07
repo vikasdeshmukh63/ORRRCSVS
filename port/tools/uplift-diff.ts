@@ -3,6 +3,7 @@
 // `from` defaults to package.json's version, the release the port follows.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readLedger } from './ledger.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const to = process.argv[2];
@@ -14,8 +15,8 @@ const from = process.argv[3] ?? JSON.parse(readFileSync(join(vscodeSrc, 'package
 
 const ledger = new Map<string, string>();
 // Evidence may hold `|` (MOCHA_GREP alternations), so only the first four cells of the Units table are read.
-const units = readFileSync('port/ledger.md', 'utf8').split('\n## Units')[1];
-for (const match of units.matchAll(/^\| (\S+) \| [^|]+ \| [^|]* \| (\S+) \|/gm)) {
+for (const line of readLedger().units) {
+	const match = line.match(/^\| (\S+) \| [^|]+ \| [^|]* \| (\S+) \|/)!;
 	ledger.set(match[1], match[2]);
 }
 

@@ -28,6 +28,7 @@ use crate::input_box::InputBox;
 use crate::menus::MenuId;
 use crate::search_editor::SearchConfiguration;
 use crate::search_model::{MessageLink, SearchResult, after_replace_all_message, no_results_message, replace_all_confirmation_message, result_count_message};
+use crate::workbench::editor_options::{FIND_SEED_SEARCH_STRING_FROM_SELECTION, WORD_SEPARATORS};
 
 #[cfg(test)]
 mod tests;
@@ -583,7 +584,7 @@ impl Workbench {
     /// `updateTextFromSelection`: the active editor's selection, or the word at the cursor, seeds the search input
     /// (`getSelectionTextFromEditor`); setting the value searches on type.
     fn update_text_from_selection(&mut self, allow_unselected_word: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let seed = self.setting("editor.find.seedSearchStringFromSelection");
+        let seed = self.setting(FIND_SEED_SEARCH_STRING_FROM_SELECTION.key);
         if seed == false || seed == "never" {
             return false;
         }
@@ -912,7 +913,7 @@ impl Workbench {
         let setting = move |folder: &Path, key: &str| settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null);
         let mut query = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting)?;
         if config.only_open_editors {
-            let open_editors: Vec<PathBuf> = self.editors.editors.iter().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()).collect();
+            let open_editors: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()).collect();
             search_paths::restrict_to_open_editors(&mut query, &open_editors, &workspace);
         }
         let searched = query.folder_queries.len();
@@ -929,7 +930,7 @@ impl Workbench {
     pub(super) fn add_open_editor_matches(&self, query: &search::query::Query, only_open_editors: bool, result: &mut SearchResult) -> Vec<PathBuf> {
         let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.path.clone(), folder.name.clone())).collect();
         let content_pattern = query.content_pattern.as_ref().expect("a text query has a content pattern");
-        let word_separators = self.setting("editor.wordSeparators").as_str().unwrap_or_default().to_string();
+        let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &content_pattern.pattern, is_regex: content_pattern.is_reg_exp, match_case: content_pattern.is_case_sensitive, word_separators: content_pattern.is_word_match.then_some(word_separators.as_str()) };
         let mut local = Vec::new();
         for editor in &self.editors.editors {
@@ -1061,7 +1062,7 @@ impl Workbench {
         let Some(pattern) = self.search.pattern.as_ref() else { return };
         let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return };
         let Some(model) = self.editors.model(scheme, path) else { return };
-        let word_separators = self.setting("editor.wordSeparators").as_str().unwrap_or_default().to_string();
+        let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &pattern.pattern, is_regex: pattern.is_reg_exp, match_case: pattern.is_case_sensitive, word_separators: pattern.is_word_match.then_some(word_separators.as_str()) };
         let folder = file.folder;
         self.search.result.set_model_matches(folder, path, &model.document().lines, &params);

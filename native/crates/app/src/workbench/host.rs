@@ -157,7 +157,7 @@ impl Workbench {
             window.set_window_title(&title);
             self.lifecycle.title = title;
         }
-        let edited = !self.dirty_editors().is_empty();
+        let edited = self.editors.all_editors().any(|editor| editor.is_dirty());
         let represented = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
         if self.lifecycle.document_edited == edited && self.lifecycle.represented_filename == represented {
             return;

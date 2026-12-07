@@ -14,7 +14,7 @@ use config::workspace::Workspace;
 use serde_json::{Value, json};
 
 use crate::console::format_console_entry;
-use crate::main_thread::{MainThread, Waiting};
+use crate::main_thread::{self, MainThread, PathOf, Waiting};
 use crate::main_thread_configuration::MainThreadConfiguration;
 use crate::main_thread_files::MainThreadFiles;
 use crate::main_thread_workspace::{MainThreadWorkspace, Outgoing};
@@ -167,6 +167,8 @@ pub struct Session {
     pub host: ExtensionHost,
     next_req: u32,
     results: HashMap<u32, CallResult>,
+    /// Requests whose reply nobody takes: it is dropped when it arrives, where `results` kept one per edit (issue 116).
+    unawaited: HashSet<u32>,
     pub log: SessionLog,
     /// `IExtensionDescription`s by lowercase id, for `$getExtension`.
     extensions: HashMap<String, Value>,
@@ -193,16 +195,7 @@ pub struct Session {
     waiting: Waiting,
 }
 
-/// Host calls the session answers itself (the port log on stderr, which must keep up with the extension tests'
-/// output) and also hands to the workbench as `OBSERVED_REQ`, which it answers nothing: the Window log and
-/// notifications of mainThreadConsole.ts, mainThreadErrors.ts and mainThreadExtensionService.ts.
-const OBSERVED: [(&str, &str); 3] = [
-    ("MainThreadConsole", "$logExtensionHostMessage"),
-    ("MainThreadErrors", "$onUnexpectedError"),
-    ("MainThreadExtensionService", "$onExtensionActivationError"),
-];
-
-/// The `req` of an observed call; the host numbers its requests from 1.
+/// The `req` of a `Path::Observed` call's copy, which the workbench answers nothing; the host numbers its requests from 1.
 pub const OBSERVED_REQ: u32 = 0;
 
 /// A host request the app answers later with `Session::reply` (MainThread* shapes the workbench implements).
@@ -215,7 +208,7 @@ pub struct ForwardedRequest {
 }
 
 struct Forward {
-    proxies: &'static [&'static str],
+    path_of: PathOf,
     send: Box<dyn FnMut(ForwardedRequest) + Send>,
     replies: std::sync::mpsc::Receiver<(u32, Result<Value, Value>)>,
     /// The ids of `ask_workbench` requests, counted down from `u32::MAX`, below which the host's ids never reach.
@@ -230,6 +223,7 @@ impl Session {
             host,
             next_req: 0,
             results: HashMap::new(),
+            unawaited: HashSet::new(),
             log: SessionLog::default(),
             extensions: HashMap::new(),
             extensions_version: 1,
@@ -373,10 +367,10 @@ impl Session {
         })
     }
 
-    /// Hands requests to `proxies` (a proxy, or `Proxy.$method` for one method) to `send` instead of answering them here;
-    /// `pump` sends the answers that arrive on `replies`.
-    pub fn forward(&mut self, proxies: &'static [&'static str], send: impl FnMut(ForwardedRequest) + Send + 'static, replies: std::sync::mpsc::Receiver<(u32, Result<Value, Value>)>) {
-        self.forward = Some(Forward { proxies, send: Box::new(send), replies, asks: Vec::new(), held: Vec::new() });
+    /// Hands the requests `path_of` gives `Path::Forwarded` to `send` instead of answering them here, and a copy of the
+    /// `Path::Observed` ones; `pump` sends the answers that arrive on `replies`.
+    pub fn forward(&mut self, path_of: PathOf, send: impl FnMut(ForwardedRequest) + Send + 'static, replies: std::sync::mpsc::Receiver<(u32, Result<Value, Value>)>) {
+        self.forward = Some(Forward { path_of, send: Box::new(send), replies, asks: Vec::new(), held: Vec::new() });
     }
 
     /// Asks the workbench from this side (`send` with a request no host sent) and waits for the answer while
@@ -417,7 +411,7 @@ impl Session {
         self.host.send(rpc::encode(&message));
     }
 
-    /// The host's answer to a `notify`, once it arrived.
+    /// The host's answer to a request, once it arrived.
     pub fn take_result(&mut self, req: u32) -> Option<Result<Value, Value>> {
         Some(match self.results.remove(&req)? {
             CallResult::Ok(Reply::Json(value)) => Ok(value),
@@ -431,9 +425,17 @@ impl Session {
         })
     }
 
-    /// Sends a request without waiting for its reply.
-    pub fn notify(&mut self, proxy: &str, method: &str, args: Vec<Value>) -> u32 {
-        self.send_request(proxy, method, args.into_iter().map(Arg::from_value).collect())
+    /// Sends a request and drops its reply.
+    pub fn notify(&mut self, proxy: &str, method: &str, args: Vec<Value>) {
+        let req = self.send_request(proxy, method, args.into_iter().map(Arg::from_value).collect());
+        self.forget_result(req);
+    }
+
+    /// Nobody takes the reply to `req`.
+    pub fn forget_result(&mut self, req: u32) {
+        if self.results.remove(&req).is_none() {
+            self.unawaited.insert(req);
+        }
     }
 
     /// `notify` of a host method that takes a `CancellationToken`; `cancel` cancels it.
@@ -527,7 +529,7 @@ impl Session {
         }
         for outgoing in self.workspace.as_mut().map(MainThreadWorkspace::take_outgoing).unwrap_or_default() {
             match outgoing {
-                Outgoing::TextSearchResult(args) => _ = self.notify("ExtHostWorkspace", "$handleTextSearchResult", args),
+                Outgoing::TextSearchResult(args) => self.notify("ExtHostWorkspace", "$handleTextSearchResult", args),
                 Outgoing::Reply(reply) => self.host.send(rpc::encode(&reply)),
             }
         }
@@ -611,27 +613,37 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 let proxy = proxy_name(rpc_id);
-                if let Some(forward) = self.forward.as_mut().filter(|_| OBSERVED.contains(&(proxy, method.as_str()))) {
-                    let args = args.iter().cloned().map(forwarded_arg).collect();
-                    (forward.send)(ForwardedRequest { req: OBSERVED_REQ, proxy, method: method.clone(), args });
-                }
-                let forwards = |entry: &&str| *entry == proxy || entry.strip_prefix(proxy).and_then(|rest| rest.strip_prefix('.')) == Some(method.as_str());
-                if let Some(forward) = self.forward.as_mut().filter(|forward| forward.proxies.iter().any(forwards)) {
-                    *self.log.host_calls.entry(format!("{proxy}.{method}")).or_default() += 1;
-                    if std::env::var_os("EXTHOST_TRACE").is_some() {
-                        eprintln!("forward> {proxy}.{method} {args:?}");
+                let Some(forward) = self.forward.as_mut() else {
+                    self.serve(req, rpc_id, method, args);
+                    return Ok(self.extension_tests_running());
+                };
+                match (forward.path_of)(proxy, &method) {
+                    Some(main_thread::Path::Forwarded) => {
+                        *self.log.host_calls.entry(format!("{proxy}.{method}")).or_default() += 1;
+                        if std::env::var_os("EXTHOST_TRACE").is_some() {
+                            eprintln!("forward> {proxy}.{method} {args:?}");
+                        }
+                        let args = args.into_iter().map(forwarded_arg).collect();
+                        (forward.send)(ForwardedRequest { req, proxy, method, args });
+                        return Ok(true);
                     }
-                    let args = args.into_iter().map(forwarded_arg).collect();
-                    (forward.send)(ForwardedRequest { req, proxy, method, args });
-                    return Ok(true);
+                    Some(main_thread::Path::Observed) => {
+                        let args = args.iter().cloned().map(forwarded_arg).collect();
+                        (forward.send)(ForwardedRequest { req: OBSERVED_REQ, proxy, method: method.clone(), args });
+                    }
+                    Some(main_thread::Path::Blocking) | None => {}
                 }
                 self.serve(req, rpc_id, method, args);
             }
             Message::ReplyOk { req, value } => {
-                self.results.insert(req, CallResult::Ok(value));
+                if !self.unawaited.remove(&req) {
+                    self.results.insert(req, CallResult::Ok(value));
+                }
             }
             Message::ReplyErr { req, error } => {
-                self.results.insert(req, CallResult::Err(error));
+                if !self.unawaited.remove(&req) {
+                    self.results.insert(req, CallResult::Err(error));
+                }
             }
             // A cancelled search or forwarded request; each side ignores a req it does not own.
             Message::Cancel { req } => {
@@ -644,7 +656,11 @@ impl Session {
             }
             Message::Acknowledged { .. } => {}
         }
-        Ok(self.extension_tests_req.is_none_or(|req| !self.results.contains_key(&req)))
+        Ok(self.extension_tests_running())
+    }
+
+    fn extension_tests_running(&self) -> bool {
+        self.extension_tests_req.is_none_or(|req| !self.results.contains_key(&req))
     }
 
     /// Lets the workbench handler answer first; requests arriving while it calls the host wait for it.
@@ -772,7 +788,7 @@ impl Session {
             ) => return Reply::Json(json!([])),
             _ => {}
         }
-        // Every other MainThread* method answers `undefined`: port/notes.md says why per method, port/ledger.md lists the ones still to port as gaps of their MainThread* rows.
+        // Every other MainThread* method answers `undefined`: port/notes.md says why per method, port/ledger/units/mainthread.md lists the ones still to port as gaps of their MainThread* rows.
         Reply::Empty
     }
 }
@@ -913,7 +929,7 @@ mod tests {
         let mut session = Session::new(host);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
         let (replies, workbench_replies) = std::sync::mpsc::channel();
-        session.forward(&[], { let asked = asked.clone(); move |request| *asked.lock().unwrap() = Some(request.req) }, workbench_replies);
+        session.forward(|_, _| None, { let asked = asked.clone(); move |request| *asked.lock().unwrap() = Some(request.req) }, workbench_replies);
         session.main_thread = Some(Box::new(AnswersOnFlush { asked, replies }));
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(session.ask_workbench("workbench", "debugMemory", Vec::new())).unwrap());
@@ -926,7 +942,7 @@ mod tests {
         let waker = inbox.waker();
         let (host, _peer) = ExtensionHost::silent(inbox);
         let mut session = Session::new(host);
-        session.forward(&[], |_| {}, std::sync::mpsc::channel().1);
+        session.forward(|_, _| None, |_| {}, std::sync::mpsc::channel().1);
         assert_eq!(session.idle_timeout(), Duration::MAX);
         let started = Instant::now();
         std::thread::spawn(move || {
@@ -936,5 +952,26 @@ mod tests {
         assert!(session.pump(Duration::from_secs(5)).unwrap());
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    // Issue 116: the reply to every model change the workbench sent stayed in `results`.
+    #[test]
+    fn replies_nobody_takes_are_dropped() {
+        let (host, mut peer) = ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.notify("ExtHostDocuments", "$acceptModelChanged", Vec::new());
+        let forgotten = session.send_request("ExtHostDocuments", "$acceptModelSaved", Vec::new());
+        session.forget_result(forgotten);
+        let taken = session.send_request("ExtHostCommands", "$executeContributedCommand", Vec::new());
+        for (id, req) in [1, 2, 3].into_iter().zip([forgotten - 1, forgotten, taken]) {
+            let mut bytes = Vec::new();
+            crate::frame::encode_frame(&crate::frame::Frame { kind: crate::frame::FrameType::Regular, id, ack: 0, data: rpc::encode(&Message::ReplyOk { req, value: Reply::Empty }) }, &mut bytes);
+            std::io::Write::write_all(&mut peer, &bytes).unwrap();
+        }
+        while !session.results.contains_key(&taken) {
+            assert!(session.pump(Duration::from_secs(5)).unwrap());
+        }
+        assert_eq!(session.results.len(), 1);
+        assert!(session.unawaited.is_empty());
     }
 }

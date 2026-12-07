@@ -8,10 +8,25 @@ use serde_json::{Value, json};
 use crate::rpc::{Arg, Reply};
 use crate::session::Session;
 
+/// Who serves a host call that the session does not answer in one of its own arms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// The session thread waits in `MainThread::handle`.
+    Blocking,
+    /// Sent on as a `ForwardedRequest` and answered later by `Session::reply`.
+    Forwarded,
+    /// The session answers it; the workbench gets a copy (`OBSERVED_REQ`).
+    Observed,
+}
+
+/// The workbench's answer to "who serves `proxy.method`"; `None` leaves the call to the session. A `fn` pointer, not a
+/// `MainThread` method: `Session::serve` takes the `MainThread` out while it is busy, and a forward must not queue behind it.
+pub type PathOf = fn(proxy: &str, method: &str) -> Option<Path>;
+
 pub trait MainThread: Send {
     /// Answers a host request, or `None` to leave it to the session. `Err` is a `SerializedError`.
     /// The handler may call the host through `session` while it works (a file system provider read).
-    fn handle(&mut self, session: &mut Session, proxy: &str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>>;
+    fn handle(&mut self, session: &mut Session, proxy: &'static str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>>;
 
     /// Sends what the workbench queued for the host since the last call.
     fn flush(&mut self, session: &mut Session);

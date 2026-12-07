@@ -119,7 +119,8 @@ pub struct Running<E> {
 }
 
 pub struct UndoRedoService<E> {
-    elements: BTreeMap<u64, StackElement<E>>,
+    /// Boxed: a tree node keeps room for 11 values, and a 376 byte element left half of each empty.
+    elements: BTreeMap<u64, Box<StackElement<E>>>,
     stacks: BTreeMap<String, ResourceEditStack>,
     next_id: u64,
     next_order: u64,
@@ -166,9 +167,11 @@ impl<E: Split> UndoRedoService<E> {
         self.next_order += 1;
         let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual), running_parts: Vec::new() });
         let resources = self.elements[&id].resources.clone();
+        let mut dropped_future = false;
         for (key, label) in resources {
             let stack = self.stacks.entry(key.clone()).or_insert_with(|| ResourceEditStack { label, past: Vec::new(), future: Vec::new(), locked: false, version: 1 });
             let future = std::mem::take(&mut stack.future);
+            dropped_future |= !future.is_empty();
             stack.past.push(id);
             stack.version += 1;
             let label = stack.label.clone();
@@ -176,7 +179,10 @@ impl<E: Split> UndoRedoService<E> {
                 self.remove_resource(future, &key, &label, RemovedResourceReason::NoParallelUniverses);
             }
         }
-        self.collect_garbage();
+        // Only a dropped future can leave an element on no stack; the scan visits every element, each keystroke.
+        if dropped_future {
+            self.collect_garbage();
+        }
         id
     }
 
@@ -243,7 +249,7 @@ impl<E: Split> UndoRedoService<E> {
             Direction::Undo => stack.past.last(),
             Direction::Redo => stack.future.last(),
         };
-        id.map(|id| &self.elements[id])
+        id.map(|id| &*self.elements[id])
     }
 
     /// `_findClosestUndoElementInGroup` / `_findClosestRedoElementInGroup`: of the group's elements next on some
@@ -437,7 +443,7 @@ impl<E: Split> UndoRedoService<E> {
         let id = self.next_id;
         self.next_id += 1;
         element.id = id;
-        self.elements.insert(id, element);
+        self.elements.insert(id, Box::new(element));
         id
     }
 
@@ -707,7 +713,7 @@ impl<E: Split> UndoRedoService<E> {
 
     /// `WorkspaceStackElement.removeResource`; resource elements ignore it.
     fn remove_resource(&mut self, id: u64, key: &str, label: &str, reason: RemovedResourceReason) {
-        let Some(StackElement { kind: Kind::Workspace { removed, .. }, .. }) = self.elements.get_mut(&id) else { return };
+        let Some(StackElement { kind: Kind::Workspace { removed, .. }, .. }) = self.elements.get_mut(&id).map(|element| &mut **element) else { return };
         if !removed.iter().any(|(removed, _, _)| removed == key) {
             removed.push((key.to_owned(), label.to_owned(), reason));
         }

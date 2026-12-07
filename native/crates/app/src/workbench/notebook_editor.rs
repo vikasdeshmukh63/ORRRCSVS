@@ -16,7 +16,7 @@ use super::hover::{HoverContent, HoverOptions};
 use super::host_requests::uri_parts;
 use super::list_scroll::{ListId, ListScroller};
 use crate::editor::edit_stack::UndoElement;
-use crate::editor::{LINE_HEIGHT, OpenEditor};
+use crate::editor::OpenEditor;
 use crate::notebook::kernels::ExecutionState;
 use crate::notebook::layout::{self, CellInput, CellLayout};
 use crate::notebook::outline;
@@ -24,6 +24,7 @@ use crate::notebook::renderers::{self, Renderer};
 use crate::notebook::{self, CODE, MARKUP, NOTEBOOK_EDITOR_SCHEME, NotebookModel};
 use crate::undo_redo::Direction;
 use crate::webview::{ClipView, Retained, Webview};
+use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, SCROLL_BEYOND_LAST_LINE};
 
 /// The webview ids of notebook editors, followed by the tab's model id.
 pub(super) const WEBVIEW_ID_PREFIX: &str = "notebook-";
@@ -375,12 +376,12 @@ impl Workbench {
 
     /// notebookOptions.ts `computeWebviewOptions` and backLayerWebView.ts `_generateStyles`, `renderOptions`.
     fn notebook_webview_options(&self) -> Value {
-        let font_size = self.setting("editor.fontSize").as_f64().unwrap_or(12.);
+        let font_size = self.setting(FONT_SIZE.key).as_f64().unwrap_or(12.);
         let setting_number = |key: &str| self.setting(key).as_f64().filter(|value| *value > 0.);
         let output_font_size = setting_number("notebook.output.fontSize").unwrap_or(font_size);
-        let output_line_height = setting_number("notebook.output.lineHeight").map_or(LINE_HEIGHT as f64, |height| if height < 8. { height * output_font_size } else { height }).round();
+        let output_line_height = setting_number("notebook.output.lineHeight").map_or(self.global_editor_font_info().line_height as f64, |height| if height < 8. { height * output_font_size } else { height }).round();
         let line_limit = self.setting("notebook.output.textLineLimit").as_f64().unwrap_or(30.);
-        let editor_font = self.setting("editor.fontFamily");
+        let editor_font = self.setting(FONT_FAMILY.key);
         let output_font = self.setting("notebook.output.fontFamily").as_str().filter(|font| !font.is_empty()).map(str::to_owned).or(editor_font.as_str().map(str::to_owned)).unwrap_or_default();
         let markup_font_size = setting_number("notebook.markup.fontSize");
         let markdown_line_height = setting_number("notebook.markdown.lineHeight");
@@ -988,7 +989,7 @@ impl Workbench {
         let Some(model) = self.host.notebooks.editor(tab).and_then(|editor| self.host.notebooks.model(&editor.notebook)) else { return 0. };
         let content_height = self.notebook_rows(tab, model).last().map_or(layout::LIST_PADDING_TOP, |row| row.layout.top + row.layout.height);
         let history = self.host.notebooks.interactives.iter().any(|interactive| interactive.notebook == model.uri_string());
-        if history || self.setting("editor.scrollBeyondLastLine") == json!(false) {
+        if history || !self.global_editor_option(&SCROLL_BEYOND_LAST_LINE) {
             return content_height;
         }
         let height = self.notebook_views.views.get(&tab).map_or(0., |view| f32::from(view.bounds.get().size.height));
@@ -1103,8 +1104,9 @@ impl Workbench {
         Some(self.icon(entry.icon, 16., 16., foreground).flex_none())
     }
 
+    /// notebookOptions.ts lays the cells out with the `editor` configuration's font info, the one a cell draws with.
     fn notebook_line_height(&self) -> f32 {
-        LINE_HEIGHT * self.editor_zoom.multiplier()
+        self.global_editor_font_info().line_height
     }
 
     fn cell_line_count(&self, cell_uri: &Value) -> usize {
@@ -1589,8 +1591,8 @@ impl Workbench {
                 Direction::Redo => future.first().copied(),
             };
             match element {
-                Some(UndoElement::Model(element)) => vec![element.uri.clone()],
-                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.uri.clone()).collect(),
+                Some(UndoElement::Model(element)) => vec![element.resource.uri.clone()],
+                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.resource.uri.clone()).collect(),
                 _ => Vec::new(),
             }
         };

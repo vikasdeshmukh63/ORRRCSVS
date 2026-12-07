@@ -616,6 +616,7 @@ mod tests {
         assert_eq!(open("command:noop", true, Some(2)), json!(false), "refused trust");
         assert_eq!(open("command:noop", true, Some(0)), json!(true), "granted trust");
         assert_eq!(open("https://example.com", true, None), json!(true), "trusted workspace link");
-        assert_eq!(open("https://example.com", false, None), json!(false), "the domain prompt refuses in tests");
+        // Linux tests have no X window (webview::supported needs the main thread), so the prompt is the custom dialog: Cancel.
+        assert_eq!(open("https://example.com", false, Some(3)), json!(false), "the domain prompt refuses in tests");
     }
 }

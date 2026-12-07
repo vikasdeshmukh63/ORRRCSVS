@@ -13,6 +13,7 @@ use crate::workbench::goto_symbol::tests::open;
 #[gpui::test]
 fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut TestAppContext) {
     let (workbench, cx, host, dir) = open(cx, "comment-thread-widget", "one\ntwo\nthree\n");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
     let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
@@ -327,6 +328,7 @@ fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestApp
 #[gpui::test]
 fn additional_actions_show_under_the_body_and_run_with_the_thread(cx: &mut TestAppContext) {
     let (workbench, cx, _host, dir) = open(cx, "comment-additional-actions", "one\ntwo\nthree\n");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));

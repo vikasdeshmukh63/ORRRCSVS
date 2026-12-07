@@ -150,6 +150,18 @@ fn a_focused_text_editor_is_an_input(cx: &mut TestAppContext) {
     assert_eq!(input, Some(Value::Bool(true)));
 }
 
+/// editor.contribution.ts: an untitled editor shows in `TextResourceEditor`, so `activeEditor` holds its id and
+/// markdown-language-features' Open as Preview, which asks for the text file editor, stays hidden.
+#[gpui::test]
+fn an_untitled_editor_is_a_text_resource_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let active_editor = workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx));
+        workbench.key_context(window)["activeEditor"].clone()
+    });
+    assert_eq!(active_editor, "workbench.editors.textResourceEditor");
+}
+
 /// keybindingService.ts `UserKeybindings`: an edit of keybindings.json made outside the app reaches the file watcher
 /// and applies 50 ms later.
 #[gpui::test]
@@ -178,4 +190,103 @@ fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     }
     assert_eq!(ran, vec!["second".to_string()]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Presses and releases the modifier keys of `modifiers` with no other key, which GPUI reports as one keystroke on
+/// the release, and returns the commands it ran. Upstream has no tests of `_singleModifierDispatch`; the cases below
+/// follow its branches.
+fn tap(modifiers: gpui::Modifiers, cx: &mut VisualTestContext, calls: &Calls) -> Vec<String> {
+    cx.simulate_modifiers_change(modifiers);
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+    calls.borrow_mut().drain(..).map(|(id, _)| id).collect()
+}
+
+fn meta() -> gpui::Modifiers {
+    gpui::Modifiers { platform: true, ..Default::default() }
+}
+
+/// Focuses an element, through which the window's key up and modifier events reach the workbench's listeners.
+fn focus_an_element(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.action_bar_focus("activity", "workbench.view.explorer", cx), cx));
+    cx.run_until_parked();
+}
+
+/// Lets `key` go up in the window.
+fn key_up(workbench: &Entity<Workbench>, key: &str, cx: &mut VisualTestContext) {
+    focus_an_element(workbench, cx);
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: crate::parse_keystroke(key).unwrap() });
+}
+
+#[gpui::test]
+fn a_single_modifier_chord_is_dispatched_on_the_second_press(cx: &mut TestAppContext) {
+    let items = vec![kb_item("shift shift", "shiftCommand", None), kb_item("ctrl ctrl", "ctrlCommand", None), kb_item("alt alt", "altCommand", None), kb_item("meta meta", "metaCommand", None)];
+    let (_workbench, cx, calls) = workbench_with(items, cx);
+    for (modifiers, command) in [(gpui::Modifiers::shift(), "shiftCommand"), (gpui::Modifiers::control(), "ctrlCommand"), (gpui::Modifiers::alt(), "altCommand"), (meta(), "metaCommand")] {
+        assert_eq!(tap(modifiers, cx, &calls), Vec::<String>::new(), "{command} waits for the second press");
+        assert_eq!(tap(modifiers, cx, &calls), [command]);
+    }
+}
+
+#[gpui::test]
+fn a_single_modifier_is_cleared_after_300ms(cx: &mut TestAppContext) {
+    let (_workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    cx.executor().advance_clock(std::time::Duration::from_millis(299));
+    cx.run_until_parked();
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), ["shiftCommand"]);
+}
+
+#[gpui::test]
+fn a_single_modifier_is_cleared_by_another_modifier_or_key_up(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None), kb_item("ctrl ctrl", "ctrlCommand", None)], cx);
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), Vec::<String>::new(), "the mismatch stored nothing");
+    key_up(&workbench, "a", cx);
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), ["ctrlCommand"]);
+}
+
+#[gpui::test]
+fn a_modifier_pressed_together_with_another_key_is_not_a_press(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
+    for _ in 0..2 {
+        cx.simulate_modifiers_change(gpui::Modifiers::shift());
+        cx.simulate_keystrokes("shift-a");
+        key_up(&workbench, "shift-a", cx);
+        cx.simulate_modifiers_change(gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    assert_eq!(calls.borrow_mut().drain(..).map(|(id, _)| id).collect::<Vec<_>>(), Vec::<String>::new(), "typing `A` twice is no `shift shift`");
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), ["shiftCommand"], "the next two taps dispatch on the second");
+}
+
+/// The keystroke of a lone modifier is also its release, so a bound double tap still lets the elements see the
+/// modifiers go up.
+#[gpui::test]
+fn a_single_modifier_chord_lets_the_modifier_release_through(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("meta meta", "metaCommand", None)], cx);
+    focus_an_element(&workbench, cx);
+    let link_modifier = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.link_modifier);
+    assert_eq!(tap(meta(), cx, &calls), Vec::<String>::new());
+    assert!(!link_modifier(cx));
+    cx.simulate_modifiers_change(meta());
+    assert!(link_modifier(cx), "the terminal's link modifier is down");
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(calls.borrow_mut().drain(..).map(|(id, _)| id).collect::<Vec<_>>(), ["metaCommand"]);
+    assert!(!link_modifier(cx), "the terminal saw the modifier go up");
+}
+
+#[gpui::test]
+fn a_single_modifier_chord_is_not_dispatched_while_an_ime_composition_is_in_progress(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
+    workbench.update(cx, |workbench, _| workbench.marked_text = Some(0..1));
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
 }

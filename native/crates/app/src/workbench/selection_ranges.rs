@@ -77,7 +77,7 @@ impl Workbench {
         cx.spawn(async move |workbench, cx| {
             let answers = answers.await;
             let value = workbench.update(cx, |workbench, _| {
-                let editor = workbench.editors.editors.iter().find(|editor| editor.model_id == model_id)?;
+                let editor = workbench.editors.all_editors().find(|editor| editor.model_id == model_id)?;
                 let provided = provided_ranges(&editor.document().lines, &answers, positions.len());
                 Some(workbench.selection_ranges_value(model_id, options, &positions, Some(&provided)))
             });
@@ -88,7 +88,7 @@ impl Workbench {
     }
 
     fn selection_ranges_value(&self, model_id: u32, options: Options, positions: &[Position], provided: Option<&[Vec<Span>]>) -> Value {
-        let Some(editor) = self.editors.editors.iter().find(|editor| editor.model_id == model_id) else { return json!([]) };
+        let Some(editor) = self.editors.all_editors().find(|editor| editor.model_id == model_id) else { return json!([]) };
         let one_based: Vec<Position> = positions.iter().map(|position| Position::new(position.line, position.column + 1)).collect();
         let lines = &editor.document().lines;
         let ranges = editor.provide_selection_ranges(&self.languages, options, &one_based, provided);

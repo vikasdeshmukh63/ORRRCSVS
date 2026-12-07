@@ -6,17 +6,23 @@ const DEFAULT_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIcon-D
 #[cfg(target_os = "macos")]
 const DEFAULT_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIcon-Dark.png"));
 #[cfg(target_os = "macos")]
-pub const INVERTED_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconInverted-Default.png"));
+pub const BARS_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBars-Default.png"));
 #[cfg(target_os = "macos")]
-pub const INVERTED_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconInverted-Dark.png"));
+pub const BARS_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBars-Dark.png"));
+#[cfg(target_os = "macos")]
+pub const BARS_CREAM_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBarsCream-Default.png"));
+#[cfg(target_os = "macos")]
+pub const BARS_CREAM_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBarsCream-Dark.png"));
 
 /// The PNG the Dock shows for the setting's `look`; `None` is the bundle's own icon (its Assets.car follows the
 /// appearance itself), which a run outside VSRustium.app does not have.
 #[cfg(target_os = "macos")]
 pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
     match (look, dark) {
-        ("inverted", false) => Some(INVERTED_LIGHT),
-        ("inverted", true) => Some(INVERTED_DARK),
+        ("bars", false) => Some(BARS_LIGHT),
+        ("bars", true) => Some(BARS_DARK),
+        ("barsCream", false) => Some(BARS_CREAM_LIGHT),
+        ("barsCream", true) => Some(BARS_CREAM_DARK),
         _ if bundled => None,
         (_, false) => Some(DEFAULT_LIGHT),
         (_, true) => Some(DEFAULT_DARK),
@@ -27,6 +33,19 @@ pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn image(_look: &str, _dark: bool, _bundled: bool) -> Option<&'static [u8]> {
     None
+}
+
+/// The product logo of the update tooltip, VS Code's branded code-icon.svg (updateTooltip.css `.product-logo`): the
+/// Dock's icon for `look`.
+#[cfg(target_os = "macos")]
+pub fn logo(look: &str, dark: bool) -> &'static [u8] {
+    image(look, dark, false).expect("a run outside the bundle has a PNG for every look")
+}
+
+/// The desktop file's icon, as package-linux installs it.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn logo(_look: &str, _dark: bool) -> &'static [u8] {
+    include_bytes!("../../../../port/AppIcon.png")
 }
 
 /// Sets the Dock icon; `None` restores the bundle's.

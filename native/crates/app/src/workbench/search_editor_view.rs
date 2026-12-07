@@ -15,6 +15,8 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::search_view::SearchField;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::host_sync::SearchTab;
 use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column, column_x};
@@ -22,6 +24,7 @@ use crate::search_editor::{
     SearchConfiguration, TextRange, adjacent_match, parse_serialized_search_editor, result_block_lines, search_editor_name, serialize_search_configuration,
     serialize_search_result_for_editor, suggest_file_name,
 };
+use crate::workbench::editor_options::FIND_SEED_SEARCH_STRING_FROM_SELECTION;
 use crate::search_model::{SearchResult, utf16_len};
 
 /// `SearchEditorConstants.SearchEditorScheme`.
@@ -156,7 +159,7 @@ impl Workbench {
     fn open_new_search_editor(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let reuse = args["location"] == "reuse";
         // Upstream tests the setting for truthiness, so "never" seeds too.
-        let seed_setting = self.setting("editor.find.seedSearchStringFromSelection");
+        let seed_setting = self.setting(FIND_SEED_SEARCH_STRING_FROM_SELECTION.key);
         let seed = args["location"] == "new" || !(seed_setting == false || seed_setting == "" || seed_setting.is_null());
         let selected = self.selected_search_text().filter(|_| seed);
         let mut config = SearchConfiguration { query: selected.clone().unwrap_or_default(), ..SearchConfiguration::default() }.with_args(args);
@@ -548,7 +551,7 @@ impl Workbench {
         drop(document);
         editor.set_selections(vec![selection]);
         editor.reveal_range(selection.start(), selection.end(), VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "keyboard");
+        self.cursor_position_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
     }
@@ -562,7 +565,7 @@ impl Workbench {
             return;
         }
         editor.set_selections(selections);
-        self.host.send_selection(editor, "keyboard");
+        self.cursor_position_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::Nothing }, cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }
@@ -598,12 +601,7 @@ impl Workbench {
         editor.push_undo_stop();
         let change = editor.execute_edits(edits, Some(endings).filter(|endings| !endings.is_empty()), EditReason::Unknown("deleteResultBlock"));
         editor.push_undo_stop();
-        if let Some(change) = change {
-            let index = self.editors.active_index().expect("checked above");
-            self.host.send_content_change(&self.editors, self.editors.tab_model(index), &change);
-            let path = self.editors.editors[index].document().path.clone();
-            self.search_editor_edited(&path, &change);
-        }
+        self.model_content_changed(change, crate::workbench::model_events::Cursor { moved: true, source: "api", reveal: crate::editor::Reveal::Nothing }, cx);
         cx.notify();
     }
 

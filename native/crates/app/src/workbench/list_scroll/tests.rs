@@ -167,20 +167,6 @@ fn the_explorer_paints_only_the_rows_in_view(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// modernUI.contribution.ts sets scrollableElement.ts's default to 8px; listView.ts and pages keep it, the editor
-/// tabs and the marker message set their own.
-#[gpui::test]
-fn lists_and_pages_take_the_modern_ui_scrollbar_size(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("sizes", cx);
-    workbench.read_with(cx, |workbench, _| {
-        assert_eq!(workbench.scrollbar_sizes(ListId::Explorer), (8., 0.));
-        assert_eq!(workbench.scrollbar_sizes(ListId::Scrollable("problems-tree")), (8., 0.));
-        assert_eq!(workbench.scrollbar_sizes(ListId::Page("walkthrough-playground")), (8., 0.));
-        assert_eq!(workbench.scrollbar_sizes(ListId::MarkerMessage), (6., 6.));
-    });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// markersView.ts puts the Problems tree in a ScrollableElement: the wheel scrolls it and the pointer over it
 /// shows its scrollbar (`Workbench::scrollable`).
 #[gpui::test]

@@ -742,12 +742,15 @@ impl Workbench {
                 workbench.merge_container_into(dragged.id, container, Some((id, below)), cx);
             }
         }))
-        .when_some(drop, |pane, below| {
-            let half = match horizontal {
-                true => div().absolute().top_0().bottom_0().w(gpui::relative(0.5)).bg(overlay).when(below, |half| half.right_0()).when(!below, |half| half.left_0()),
-                false => div().absolute().left_0().right_0().h(gpui::relative(0.5)).bg(overlay).when(below, |half| half.bottom_0()).when(!below, |half| half.top_0()),
-            };
-            pane.child(half.when_some(outline, |half, color| half.border_2().border_dashed().border_color(color)))
+        .children({
+            let rect = drop.map(|below| match (horizontal, below) {
+                (true, true) => [0.5, 0., 0.5, 1.],
+                (true, false) => [0., 0., 0.5, 1.],
+                (false, true) => [0., 0.5, 1., 0.5],
+                (false, false) => [0., 0., 1., 0.5],
+            });
+            let fill = div().bg(overlay).when_some(outline, |half, color| half.border_2().border_dashed().border_color(color));
+            self.drop_overlay(gpui::ElementId::Name(format!("pane-drop-overlay-{id}").into()), rect, fill)
         })
     }
 
@@ -917,7 +920,6 @@ impl Workbench {
         let panes = self.panes(container);
         let dragged = panes.view.as_ref().and_then(PaneView::dragged_sash);
         let active = panes.hovered_sash == Some(index) || dragged == Some(index);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let cursor = match (state, horizontal) {
             (SashState::AtMinimum, false) => gpui::CursorStyle::ResizeDown,
             (SashState::AtMaximum, false) => gpui::CursorStyle::ResizeUp,
@@ -932,7 +934,7 @@ impl Workbench {
             .when(horizontal, |sash| sash.top_0().bottom_0().left(px(boundary - 2.)).w(px(4.)))
             .when(!horizontal, |sash| sash.left_0().right_0().top(px(boundary - 2.)).h(px(4.)))
             .cursor(cursor)
-            .when(active, |sash| sash.bg(hover_border))
+            .children(self.sash_highlight(("pane-sash", index), active, div().absolute().inset_0()))
             .on_hover(cx.listener(move |workbench, hovered: &bool, window, cx| {
                 let delay = workbench.sash_hover_delay();
                 let panes = workbench.panes_mut(container);

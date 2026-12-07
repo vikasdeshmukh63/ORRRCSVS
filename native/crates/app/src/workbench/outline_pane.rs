@@ -11,6 +11,8 @@ use super::custom_editors::custom_navigation;
 use super::hover::{HoverContent, HoverOptions};
 use super::outline_actions::SortOrder;
 use super::quick_access::goto_symbol::position_of;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::{Selection, VerticalReveal};
 use crate::outline_model::{OutlineChildren, OutlineElement, OutlineMarker, OutlineModel, Range};
 
@@ -528,7 +530,7 @@ impl Workbench {
         let (start, end) = (position_of(editor, start), position_of(editor, end));
         editor.set_selections(vec![Selection { anchor: start, head: end }]);
         editor.reveal_range(start, end, VerticalReveal::NearTopIfOutsideViewport, viewport);
-        self.host.send_selection(self.editors.active().expect("checked above"), "code.navigation");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.navigation", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         if select {
             window.focus(&self.editor_focus, cx);

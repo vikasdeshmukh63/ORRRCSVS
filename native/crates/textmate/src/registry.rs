@@ -27,6 +27,8 @@ pub struct Registry {
     injections: HashMap<String, Vec<String>>,
     injected_embedded_languages: HashMap<String, Vec<(String, String)>>,
     sources: RefCell<HashMap<String, Option<Rc<RawGrammarSource>>>>,
+    /// vscode-textmate `SyncRegistry._grammars`: one grammar per language, its compiled regexes shared by every document.
+    grammars: RefCell<HashMap<String, Option<Rc<Grammar>>>>,
 }
 
 impl Registry {
@@ -44,6 +46,7 @@ impl Registry {
     /// One `contributes.grammars` entry of the extension in `location`.
     pub fn register(&mut self, location: &Path, grammar: &Value) {
         let (Some(scope_name), Some(path)) = (grammar["scopeName"].as_str(), grammar["path"].as_str()) else { return };
+        self.grammars.get_mut().clear();
         let pairs = |key: &str| grammar[key].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect::<Vec<_>>();
         let embedded_languages = pairs("embeddedLanguages");
         let token_types = pairs("tokenTypes")
@@ -95,7 +98,16 @@ impl Registry {
 
     /// `createGrammar`: the grammar of a language with its contribution's settings; `None` when no
     /// grammar is contributed for it or its file does not load.
-    pub fn grammar(&self, language: &str) -> Option<Grammar> {
+    pub fn grammar(&self, language: &str) -> Option<Rc<Grammar>> {
+        if let Some(grammar) = self.grammars.borrow().get(language) {
+            return grammar.clone();
+        }
+        let grammar = self.create_grammar(language).map(Rc::new);
+        self.grammars.borrow_mut().insert(language.to_string(), grammar.clone());
+        grammar
+    }
+
+    fn create_grammar(&self, language: &str) -> Option<Grammar> {
         let scope_name = self.language_to_scope.get(language)?;
         let definition = self.definitions.get(scope_name)?;
         let mut embedded_languages = definition.embedded_languages.clone();

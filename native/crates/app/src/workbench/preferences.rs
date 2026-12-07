@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::host_requests::uri_parts;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::default_settings::{default_settings_content, raw_default_settings};
 use crate::notifications::{Notification, Severity};
@@ -319,7 +321,7 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let editor = self.editors.active_mut().expect("still active");
         editor.reveal_range(position, position, VerticalReveal::NearTop, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         if edit {
             self.trigger_suggest(super::suggest_controller::TriggerOptions::new(false), cx);

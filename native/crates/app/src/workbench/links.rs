@@ -15,6 +15,7 @@ use crate::editor::{ContentChanged, OpenEditor, Position, char_column, expand_ta
 use crate::language_features::Candidate;
 use crate::link_computer::compute_links;
 use crate::notifications::{Notification, Severity};
+use crate::workbench::editor_options::MOUSE_MIDDLE_CLICK_ACTION;
 
 const REGISTER: &str = "$registerDocumentLinkProvider";
 /// The editor worker's link provider (`editorWorkerService.ts` registers `computeLinks` for every model).
@@ -218,7 +219,7 @@ impl Workbench {
     /// `openLink`, on a link opens it. Answers whether it took the click.
     pub(super) fn links_mouse_up(&mut self, line: usize, visible: f32, modifiers: Modifiers, middle: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let triggered = match middle {
-            true => self.setting("editor.mouseMiddleClickAction") == json!("openLink"),
+            true => self.active_editor_option(&MOUSE_MIDDLE_CLICK_ACTION) == "openLink",
             false => self.link_trigger_modifier(modifiers),
         };
         let Some(editor) = self.editors.active().filter(|_| triggered) else { return false };
@@ -247,7 +248,7 @@ impl Workbench {
     /// model's file.
     fn open_link_occurrence(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let link = self.links.list[index].clone();
-        let supports_resolve = self.language_features.registration(link.handle).is_some_and(|registration| registration.args.get(2) == Some(&json!(true)));
+        let supports_resolve = self.language_features.registration(link.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match (link.dto.get("url").filter(|url| !url.is_null()), supports_resolve) {
             (Some(_), _) | (None, false) => None,
             (None, true) => Some(self.host.call_cancellable("ExtHostLanguageFeatures", "$resolveDocumentLink", vec![json!(link.handle), link.dto["cacheId"].clone()])),
@@ -340,7 +341,7 @@ impl Workbench {
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
         let lines = editor.document().lines.clone();
         let folders = self.workspace_folders();
-        let registrations: Vec<(u64, bool)> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| (registration.handle, registration.args.get(2) == Some(&json!(true)))).collect();
+        let registrations: Vec<(u64, bool)> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| (registration.handle, registration.supports_resolve)).collect();
         let call = self.host.caller();
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {

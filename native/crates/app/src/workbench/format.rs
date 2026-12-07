@@ -13,6 +13,8 @@ use super::auto_save::SaveReason;
 use super::host_requests::range as model_range;
 use super::text_files::SaveOptions;
 use super::text_input::SavePhase;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::dialog;
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, utf16_column};
@@ -130,19 +132,19 @@ impl Workbench {
     pub(crate) fn formatters_changed(&mut self) {
         let mut ids: Vec<String> = Vec::new();
         for method in [DOCUMENT, RANGE] {
-            ids.extend(self.language_features.all(method).map(|registration| extension_id(&registration.args[2])));
+            ids.extend(self.language_features.all(method).map(|registration| registration.extension_id.clone()));
         }
         let extensions: Vec<(&str, &Value)> = self.extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
         self.settings.lock().unwrap().registry.list_default_formatters(&extensions, &ids);
     }
 
     fn formatter(&self, method: &str, handle: u64) -> Option<Formatter> {
-        let args = &self.language_features.registration(handle)?.args;
+        let registration = self.language_features.registration(handle)?;
         Some(Formatter {
             handle,
-            extension_id: extension_id(&args[2]),
-            display_name: args.get(3).and_then(Value::as_str).unwrap_or_default().to_owned(),
-            supports_ranges: method == RANGE && args.get(4) == Some(&json!(true)),
+            extension_id: registration.extension_id.clone(),
+            display_name: registration.display_name.clone().unwrap_or_default(),
+            supports_ranges: method == RANGE && registration.supports_ranges,
             whole_document: false,
         })
     }
@@ -571,8 +573,8 @@ impl Workbench {
         scroll.restore_relative_cursor(editor, viewport);
         let changes: Vec<ContentChanged> = [eol_change, change].into_iter().flatten().collect();
         if !shown {
-            for change in &changes {
-                self.send_model_edit(&key.scheme, &key.path, change, cx);
+            for change in changes {
+                self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
             self.host.send_visible_ranges(&self.editors);
             cx.notify();
@@ -584,7 +586,7 @@ impl Workbench {
             editor.reveal_range(head, head, crate::editor::VerticalReveal::CenterIfOutsideViewport, viewport);
         }
         for change in changes {
-            self.editor_edited(Some(change), true, "formatEditsCommand", cx);
+            self.model_content_changed(Some(change), Cursor { moved: true, source: "formatEditsCommand", reveal: Reveal::All }, cx);
         }
         true
     }
@@ -599,8 +601,8 @@ impl Workbench {
         let Some(last) = typed.chars().last() else { return };
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
-        let Some(support) = self.language_features.ordered(ON_TYPE, &candidate).first().map(|registration| (registration.handle, registration.args[2].clone())) else { return };
-        let triggers: Vec<char> = support.1.as_array().into_iter().flatten().filter_map(|trigger| trigger.as_str()?.chars().next()).collect();
+        let Some(support) = self.language_features.ordered(ON_TYPE, &candidate).first().map(|registration| (registration.handle, &registration.trigger_characters)) else { return };
+        let triggers: Vec<char> = support.1.iter().filter_map(|trigger| trigger.chars().next()).collect();
         if !triggers.contains(&last) || editor.selections.len() > 1 || !editor.selection().is_empty() {
             return;
         }
@@ -838,11 +840,6 @@ fn pending<T: 'static>(cx: &mut Context<Workbench>, task: Task<T>) -> Outcome {
     })
     .detach();
     Outcome::Pending(receiver)
-}
-
-/// `ExtensionIdentifier` as the host sends it: an object with `value`, or a string.
-fn extension_id(value: &Value) -> String {
-    value["value"].as_str().or(value.as_str()).unwrap_or_default().to_owned()
 }
 
 /// `_maybeQuotes`.

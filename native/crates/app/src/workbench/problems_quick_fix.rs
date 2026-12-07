@@ -93,7 +93,7 @@ impl Workbench {
 
     fn request_problems_quick_fixes(&mut self, marker: &Arc<Marker>, cx: &mut Context<Self>) {
         let Some(index) = self.problems_quick_fixes.markers.iter().position(|fixes| Arc::ptr_eq(&fixes.marker, marker) && fixes.request.is_none()) else { return };
-        let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().uri_string() == marker.resource) else { return };
+        let Some(editor) = self.editors.all_editors().find(|editor| editor.document().uri_string() == marker.resource) else { return };
         let request = self.request_marker_quick_fixes(editor, marker);
         let marker = marker.clone();
         self.problems_quick_fixes.markers[index].request = Some(cx.spawn(async move |workbench, cx| {

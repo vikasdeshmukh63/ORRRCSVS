@@ -10,7 +10,7 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
-fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+pub(in crate::workbench) fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -38,6 +38,23 @@ fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) ->
 fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
     cx.run_until_parked();
+}
+
+/// Moves the active editor of a group without other editors into a new group to the right and activates the first
+/// group again, which an untitled editor keeps open (`workbench.editor.closeEmptyGroups` closes an emptied group).
+pub(in crate::workbench) fn move_active_editor_to_another_group(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.editors.editors.len(), 1, "the active editor alone");
+        drop(workbench.execute_command("workbench.action.files.newUntitledFile", vec![], window, cx));
+        workbench.editors.activate(0);
+        drop(workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx));
+        drop(workbench.execute_command("workbench.action.focusPreviousGroup", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1, "the moved editor is only in the other group");
+        assert_eq!(workbench.editors.active().unwrap().document().scheme, "untitled");
+    });
 }
 
 /// The groups in grid order with their tab names, and the active group's index.
@@ -579,5 +596,189 @@ fn pills_on_separate_rows_keep_a_4px_gap(cx: &mut TestAppContext) {
     let lower = cx.debug_bounds("tab-pill-1").expect("a lower tab's pill");
     assert_eq!((pinned.top() - (strip.top() - gpui::px(32.)), lower.top() - strip.top()), (gpui::px(6.), gpui::px(2.)));
     assert_eq!(lower.top() - pinned.bottom(), gpui::px(4.));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// modelService.ts `_updateModelOptions` runs over `getModels()`: a changed `editor.tabSize` reaches a file whose only
+/// editor is in another group.
+#[gpui::test]
+fn a_changed_tab_size_reaches_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-tab-size", &["a.txt"], cx);
+    move_active_editor_to_another_group(&workbench, cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value("editor.tabSize", Some(&json!(2)), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    });
+    let tab_size = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().indentation.tab_size);
+    assert_eq!(tab_size, 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// breakpointEditorContribution.ts sets the inline breakpoint widgets in every code editor: a column breakpoint in a
+/// file shown only in another group gets its widget.
+#[gpui::test]
+fn a_column_breakpoint_in_another_group_gets_its_inline_widget(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-inline-breakpoint", &["a.txt"], cx);
+    move_active_editor_to_another_group(&workbench, cx);
+    let uri = crate::editor::uri_value("file", &dir.join("a.txt"));
+    workbench.update(cx, |workbench, cx| {
+        workbench.debug.model.add_breakpoints(&uri, vec![crate::debug::BreakpointData { column: Some(7), ..crate::debug::BreakpointData::at(1) }]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let widgets = workbench.read_with(cx, |workbench, _| workbench.debug.inline_breakpoints.widgets.keys().cloned().collect::<Vec<_>>());
+    assert_eq!(widgets, [crate::editor::uri_string("file", &dir.join("a.txt"))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// debugModel.ts `Breakpoint.verified` asks `textFileService.isDirty(uri)`, which no group limits: a breakpoint in a
+/// dirty file shown only in another group sees the file dirty.
+#[gpui::test]
+fn a_breakpoint_in_a_dirty_file_in_another_group_sees_the_file_dirty(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-dirty-breakpoint", &["a.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
+    move_active_editor_to_another_group(&workbench, cx);
+    let uri = crate::editor::uri_value("file", &dir.join("a.txt"));
+    let dirty = workbench.update(cx, |workbench, _| {
+        workbench.debug.model.add_breakpoints(&uri, vec![crate::debug::BreakpointData::at(1)]);
+        workbench.breakpoint_file_is_dirty(&workbench.debug.model.breakpoints[0])
+    });
+    assert!(dirty);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markerDecorationsService.ts `_onMarkerChanged` updates the decorations of `modelService.getModel(resource)`: a
+/// marker on a file shown only in another group decorates its model.
+#[gpui::test]
+fn a_marker_decorates_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-markers", &["a.txt"], cx);
+    move_active_editor_to_another_group(&workbench, cx);
+    let uri = crate::editor::uri_value("file", &dir.join("a.txt"));
+    let marker = json!({ "severity": 8, "message": "problem", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    workbench.update(cx, |workbench, cx| workbench.change_many_markers("test", &json!([[uri, [marker], false]]), cx));
+    let decorations = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().text_model().markers.len());
+    assert_eq!(decorations, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// wordHighlighter.ts `_executeDocumentHighlights` and outlineModel.ts `_executeDocumentSymbolProvider` take the model
+/// from `modelService.getModel(resource)`: a file shown only in another group answers instead of failing.
+#[gpui::test]
+fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-model-commands", &["a.txt"], cx);
+    move_active_editor_to_another_group(&workbench, cx);
+    let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let (highlights, symbols) = workbench.update_in(cx, |workbench, window, cx| {
+        let highlights = workbench.execute_command("_executeDocumentHighlights", vec![uri.clone(), json!({ "lineNumber": 1, "column": 1 })], window, cx);
+        let symbols = workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx);
+        (highlights, symbols)
+    });
+    assert!(matches!(highlights, crate::commands::Outcome::Pending(_)));
+    assert!(matches!(symbols, crate::commands::Outcome::Pending(_)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contextkeys.ts sets `dirtyWorkingCopies` from `workingCopyService.hasDirty`, which no group limits: a dirty file
+/// shown only in another group keeps Save All enabled.
+#[gpui::test]
+fn a_dirty_file_in_another_group_sets_dirty_working_copies(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-dirty-context", &["a.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
+    move_active_editor_to_another_group(&workbench, cx);
+    let dirty = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["dirtyWorkingCopies"].clone());
+    assert_eq!(dirty, json!(true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// smartSelect.ts `_executeSelectionRangeProvider` takes the model from `modelService.getModel(resource)`: a file
+/// shown only in another group answers its ranges, not an empty list.
+#[gpui::test]
+fn selection_ranges_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-selection-ranges", &["a.txt"], cx);
+    move_active_editor_to_another_group(&workbench, cx);
+    let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri, json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
+    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
+    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// callStackEditorContribution.ts decorates every code editor with the top stack frame's column: a file shown only in
+/// another group gets its column marker.
+#[gpui::test]
+fn a_stopped_frame_in_another_group_gets_its_column_marker(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-frame-column", &["a.txt"], cx);
+    move_active_editor_to_another_group(&workbench, cx);
+    let path = dir.join("a.txt");
+    workbench.update(cx, |workbench, cx| {
+        let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+        session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+        let thread = session.thread_mut(1).unwrap();
+        thread.stopped = true;
+        thread.frames = vec![crate::debug::session::StackFrame { id: 9, name: "f".into(), source: json!({ "path": path.to_string_lossy() }), line: 1, column: 3, end_line: 1, end_column: 3, ..Default::default() }];
+        workbench.debug.sessions.push(session);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let markers = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.model("file", &path).unwrap();
+        editor.injected_text.iter().filter(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::StackFrameColumn).count()
+    });
+    assert_eq!(markers, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// gotoError.ts `MarkerController._cleanUp` disposes the widget, whose zone leaves the editor it lives in: a marker
+/// navigation closed after its editor moved to another group leaves no empty zone behind.
+#[gpui::test]
+fn closing_marker_navigation_in_another_group_removes_its_zone(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-marker-navigation", &["a.txt"], cx);
+    let uri = crate::editor::uri_value("file", &dir.join("a.txt"));
+    let marker = json!({ "severity": 8, "message": "problem", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.change_many_markers("test", &json!([[uri, [marker], false]]), cx);
+        drop(workbench.execute_command("editor.action.marker.next", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    let zones = |workbench: &Workbench| workbench.editors.model("file", &dir.join("a.txt")).unwrap().view_zones.len();
+    assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 1, "the widget's zone");
+    move_active_editor_to_another_group(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("closeMarkersNavigation", vec![], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// zoneWidget.ts `ZoneWidget.dispose` removes the zone from its own editor: the exception widget (exceptionWidget.ts)
+/// closed after its editor moved to another group leaves no empty zone behind.
+#[gpui::test]
+fn closing_the_exception_widget_in_another_group_removes_its_zone(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-exception-widget", &["a.txt"], cx);
+    let path = dir.join("a.txt").to_string_lossy().into_owned();
+    workbench.update(cx, |workbench, cx| workbench.show_exception_widget(&path, 1, json!({ "description": "boom" }), cx));
+    let zones = |workbench: &Workbench| workbench.editors.model("file", &dir.join("a.txt")).unwrap().view_zones.len();
+    assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 1, "the widget's zone");
+    move_active_editor_to_another_group(&workbench, cx);
+    workbench.update(cx, |workbench, cx| workbench.close_exception_widget(cx));
+    assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// zoneWidget.ts `ZoneWidget.dispose`: the breakpoint widget (breakpointWidget.ts) closed after its editor moved to
+/// another group leaves no empty zone behind.
+#[gpui::test]
+fn closing_the_breakpoint_widget_in_another_group_removes_its_zone(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("other-group-breakpoint-widget", &["a.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_breakpoint_widget(1, None, None, crate::workbench::breakpoint_widget::WidgetContext::Condition, window, cx));
+    let zones = |workbench: &Workbench| workbench.editors.model("file", &dir.join("a.txt")).unwrap().view_zones.len();
+    assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 1, "the widget's zone");
+    move_active_editor_to_another_group(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.close_breakpoint_widget(window, cx));
+    assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -41,12 +41,8 @@ pub(super) struct AppliedEdit {
 /// `SingleModelEditStackElement` with its `SingleModelEditStackData`; open until `close` (upstream serializes it).
 #[derive(Clone)]
 pub struct SingleModelEditStackElement {
-    /// The stack it is on: `getUriComparisonKey` of the model's URI.
-    pub key: String,
-    /// The model's URI string (`matchesResource`, `canAppend`).
-    pub uri: String,
-    pub scheme: String,
-    pub path: PathBuf,
+    /// Shared by the model's elements: a typing session holds thousands (issue 116).
+    pub resource: Rc<ModelResource>,
     pub(super) is_open: bool,
     pub(super) before_version_id: u32,
     pub(super) after_version_id: u32,
@@ -63,14 +59,27 @@ pub struct MultiModelEditStackElement {
     pub elements: Vec<SingleModelEditStackElement>,
 }
 
+/// The model an element edits.
+pub struct ModelResource {
+    /// The stack it is on: `getUriComparisonKey` of the model's URI.
+    pub key: String,
+    /// The model's URI string (`matchesResource`, `canAppend`).
+    pub uri: String,
+    pub scheme: String,
+    pub path: PathBuf,
+}
+
+impl ModelResource {
+    pub fn new(key: String, scheme: &str, path: PathBuf) -> Rc<Self> {
+        Rc::new(ModelResource { key, uri: super::uri_string(scheme, &path), scheme: scheme.to_owned(), path })
+    }
+}
+
 impl SingleModelEditStackElement {
     /// `SingleModelEditStackData.create`: the model's alternative version, EOL and cursors before the first change.
-    pub fn new(key: String, scheme: &str, path: PathBuf, alternative_version_id: u32, eol: &'static str, before_cursor_state: Vec<Selection>) -> Self {
+    pub fn new(resource: Rc<ModelResource>, alternative_version_id: u32, eol: &'static str, before_cursor_state: Vec<Selection>) -> Self {
         SingleModelEditStackElement {
-            key,
-            uri: super::uri_string(scheme, &path),
-            scheme: scheme.to_owned(),
-            path,
+            resource,
             is_open: true,
             before_version_id: alternative_version_id,
             after_version_id: alternative_version_id,
@@ -84,7 +93,7 @@ impl SingleModelEditStackElement {
 
     /// The `(comparison key, label)` the service keeps its stack under.
     pub fn resource(&self) -> (String, String) {
-        (self.key.clone(), self.path.to_string_lossy().into_owned())
+        (self.resource.key.clone(), self.resource.path.to_string_lossy().into_owned())
     }
 
     pub(super) fn append(&mut self, changes: Vec<AppliedEdit>, after_eol: &'static str, after_version_id: u32, after_cursor_state: Vec<Selection>) {
@@ -128,8 +137,8 @@ impl UndoElement {
     /// `canAppend`: the open element of the model `uri` that the model's next change joins.
     pub(super) fn append_target(&mut self, uri: &str) -> Option<&mut SingleModelEditStackElement> {
         match self {
-            UndoElement::Model(element) => (element.is_open && element.uri == uri).then_some(element),
-            UndoElement::MultiModel(multi) if multi.is_open => multi.elements.iter_mut().find(|element| element.uri == uri),
+            UndoElement::Model(element) => (element.is_open && element.resource.uri == uri).then_some(element),
+            UndoElement::MultiModel(multi) if multi.is_open => multi.elements.iter_mut().find(|element| element.resource.uri == uri),
             _ => None,
         }
     }
@@ -158,8 +167,8 @@ impl UndoElement {
     /// `heapSize(resource)` of an edit stack element of the model `uri`; `None` for another element.
     pub fn edit_stack_heap_size(&self, uri: &str) -> Option<usize> {
         match self {
-            UndoElement::Model(element) => (element.uri == uri).then(|| element.heap_size()),
-            UndoElement::MultiModel(multi) => multi.elements.iter().find(|element| element.uri == uri).map(SingleModelEditStackElement::heap_size),
+            UndoElement::Model(element) => (element.resource.uri == uri).then(|| element.heap_size()),
+            UndoElement::MultiModel(multi) => multi.elements.iter().find(|element| element.resource.uri == uri).map(SingleModelEditStackElement::heap_size),
             UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } | UndoElement::MergeHandled { .. } => None,
         }
     }

@@ -6,7 +6,7 @@ The workbench is everything in a window around the editors: the layout, the part
 
 `app/src/workbench.rs::Workbench` is the one GPUI entity of a window. It has a field for every model of the window: the file tree, the editor groups, the terminals, the settings, the storage, the extension host queue.
 
-The 280 files in `app/src/workbench` do not define types of their own that own state. Each one is an `impl Workbench` block for one upstream feature, named after it: `app/src/workbench/panel.rs` for `panelPart.ts`, `app/src/workbench/view_locations.rs` for `viewDescriptorService.ts`. A file holds the drawing of the feature, its input handling, its commands and its storage keys. Small state structs of a feature are fields of `Workbench`, defined in the feature's file.
+The files in `app/src/workbench` do not define types of their own that own state. Each one is an `impl Workbench` block for one upstream feature, named after it: `app/src/workbench/panel.rs` for `panelPart.ts`, `app/src/workbench/view_locations.rs` for `viewDescriptorService.ts`. A file holds the drawing of the feature, its input handling, its commands and its storage keys. Small state structs of a feature are fields of `Workbench`, defined in the feature's file.
 
 This shape replaces upstream's services and dependency injection. A feature that needs another feature calls its method on `self`. Jump-to-definition finds every call.
 
@@ -83,7 +83,7 @@ A list draws only the rows in view, as upstream's `listView.ts`. `app/src/workbe
 
 ## Add a workbench feature
 
-1. Find the unit in the ledger (`rg -n '^\| workbench/contrib/<name> ' port/ledger.md`) and read the upstream files it names.
+1. Find the unit in the ledger (`rg -n '^\| workbench/contrib/<name> ' port/ledger/units`) and read the upstream files it names.
 2. Put the logic that needs no window in a model in `app/src`, with upstream's tests.
 3. Add a file in `app/src/workbench` with the `impl Workbench` block: drawing, input, commands under upstream's ids, storage under upstream's keys.
 4. If the extension host must know, send through `app/src/host_sync.rs::HostSync` ([extension-host.md](extension-host.md)).

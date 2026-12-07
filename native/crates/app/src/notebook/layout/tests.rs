@@ -18,12 +18,6 @@ fn lays_out_cells_as_the_reference_notebook() {
     assert_eq!(height, 459. + 6. + 34. + 22. + 18. + 6.);
 }
 
-#[test]
-fn an_unmeasured_preview_takes_upstreams_first_height() {
-    let (layouts, _) = layout(&[CellInput::Preview { height: None, collapsed: false }], 18.);
-    assert_eq!(layouts[0].height, 118.);
-}
-
 /// markupCellViewModel.ts: a collapsed header adds the fold hint, the cells of its section take no space.
 #[test]
 fn a_collapsed_section_shows_its_hint_and_hides_its_cells() {

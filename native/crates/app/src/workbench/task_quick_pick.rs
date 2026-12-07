@@ -16,6 +16,7 @@ use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task, USER_TASKS_GROUP_KEY};
+use crate::workbench::editor_options::{INSERT_SPACES, TAB_SIZE};
 
 /// `AbstractTaskService.RecentlyUsedTasks_KeyV2`, workspace storage.
 const RECENT_TASKS_KEY: &str = "workbench.tasks.recentlyUsedTasks2";
@@ -586,7 +587,7 @@ impl Workbench {
 
     /// `_openTaskFile`: an existing tasks.json opens; without one, a template is picked and written.
     pub(super) fn open_task_config(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = [".vscode", ".vsrustium"].iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
+        let existing = config::service::FOLDER_CONFIG_DIRS.iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
         if let Some(path) = existing {
             return self.open_tasks_file(path, true, window, cx);
         }
@@ -637,8 +638,8 @@ impl Workbench {
                 let Some(handle) = self.quick_inputs.get(id).and_then(|input| input.selected_handles().first().copied()) else { return };
                 self.hide_quick_input_by_id(id, window, cx);
                 let mut content = crate::tasks::templates::templates()[handle as usize].content.to_owned();
-                if self.setting("editor.insertSpaces") == true {
-                    content = tabs_to_spaces(&content, self.setting("editor.tabSize").as_u64().unwrap_or(4) as usize);
+                if self.setting(INSERT_SPACES.key) == true {
+                    content = tabs_to_spaces(&content, self.setting(TAB_SIZE.key).as_u64().unwrap_or(4) as usize);
                 }
                 match self.write_task_template(&path, &content) {
                     Ok(()) => self.open_tasks_file(path, true, window, cx),

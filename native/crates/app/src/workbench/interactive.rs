@@ -19,7 +19,6 @@ pub const VIEW_TYPE: &str = "interactive";
 const INPUT_CELL_VERTICAL_PADDING: f32 = 8.;
 const INPUT_CELL_HORIZONTAL_PADDING_RIGHT: f32 = 10.;
 const INPUT_EDITOR_PADDING: f32 = 8.;
-const INPUT_LINE_HEIGHT: f32 = 19.;
 
 impl Workbench {
     pub(super) fn register_interactive_commands(&mut self) {
@@ -352,7 +351,9 @@ impl Workbench {
         let input = self.editors.model(scheme, &path)?;
         // `.input-cell-container:focus-within`: the keyboard is in the input editor.
         let focused = self.editor_focus.is_focused(window) && self.editors.active().is_some_and(|active| std::ptr::eq(active, input));
-        let editor_height = INPUT_LINE_HEIGHT + INPUT_EDITOR_PADDING * 2.;
+        // `_layoutWidgets`: the input editor's content height, its line height between the paddings.
+        let line_height = self.editor_font_info(input).line_height;
+        let editor_height = line_height + INPUT_EDITOR_PADDING * 2.;
         let left = notebook::layout::CODE_CELL_LEFT_MARGIN + notebook::layout::CELL_RUN_GUTTER;
         let inactive_border = self.color("notebook.inactiveFocusedCellBorder");
         let top = INPUT_CELL_VERTICAL_PADDING;
@@ -385,7 +386,7 @@ impl Workbench {
             .left(px(left))
             .right(px(INPUT_CELL_HORIZONTAL_PADDING_RIGHT))
             .top(px(top + INPUT_EDITOR_PADDING))
-            .h(px(INPUT_LINE_HEIGHT))
+            .h(px(line_height))
             .flex()
             .overflow_hidden()
             .cursor_text()
@@ -404,7 +405,7 @@ impl Workbench {
         let container = div()
             .relative()
             .flex_none()
-            .h(px(INPUT_LINE_HEIGHT + INPUT_CELL_VERTICAL_PADDING * 2. + INPUT_EDITOR_PADDING * 2.))
+            .h(px(editor_height + INPUT_CELL_VERTICAL_PADDING * 2.))
             .border_t_1()
             .border_color(inactive_border)
             .child(indicator)
@@ -443,7 +444,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .font_family(super::editor_view::EDITOR_FONT)
+                .font_family(metrics.font_family)
                 .text_size(px(metrics.font_size))
                 .text_color(placeholder)
                 .child(italic("Press "))

@@ -163,7 +163,7 @@ impl Workbench {
     }
 
     fn clear_debug_inline_values(&mut self) {
-        for editor in self.editors.editors.iter_mut().chain(&mut self.editors.models) {
+        for editor in self.editors.all_editors_mut() {
             if editor.injected_text.iter().any(|injection| injection.owner == InjectionOwner::DebugInlineValue) {
                 editor.set_injected_text(InjectionOwner::DebugInlineValue, Vec::new());
             }

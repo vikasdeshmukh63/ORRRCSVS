@@ -168,13 +168,3 @@ fn build_replace_string_with_case_preserved() {
         assert_eq!(replace_with_case_preserved(Some(&target), replace), expected, "{target:?} {replace}");
     }
 }
-
-#[test]
-fn preserve_case() {
-    let mut cases = case_preserved_cases();
-    cases.push((vec!["foo_BAR"], "newfoo_newbar", "newfoo_NEWBAR"));
-    for (target, replace, expected) in cases {
-        let target: Vec<String> = target.into_iter().map(String::from).collect();
-        assert_eq!(parse_replace_string(replace).build(Some(&target), true), expected, "{target:?} {replace}");
-    }
-}

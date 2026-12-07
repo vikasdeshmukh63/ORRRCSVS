@@ -17,6 +17,7 @@ use super::search_editor_widget::SEARCH_EDITOR_FIELDS;
 use super::search_view::{SEARCH_FIELDS, SearchField};
 use crate::commands::Outcome;
 use crate::input_box::{InputBox, Motion};
+use crate::workbench::editor_options::CURSOR_BLINKING;
 
 /// Which input element: the quick input's, the Explorer's inline editor, the find widget's, one of the Search view's
 /// inputs, one of the search editor's query widget, or the Keyboard Shortcuts editor's.
@@ -551,7 +552,7 @@ impl Workbench {
     pub(super) fn input_caret_on(&self, id: InputId, since_moved: Duration) -> bool {
         let code_editor = matches!(id, InputId::SettingsSearch | InputId::ExtensionsSearch | InputId::ScmInput | InputId::DebugConsole | InputId::BreakpointWidget);
         if code_editor {
-            if self.input_carets_hidden || self.setting("editor.cursorBlinking") == "solid" {
+            if self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid" {
                 return true;
             }
         } else if self.input_carets_hidden {

@@ -5,6 +5,7 @@ use exthost::scan::{ScannedExtension, scan_extension};
 use gpui::TestAppContext;
 use serde_json::json;
 
+use crate::extension_host_start::{HostLaunch, HostProcess};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -54,6 +55,32 @@ fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut 
         workbench.extensions_to_run()
     });
     assert_eq!(running[0].description["enabledApiProposals"], json!(["activeComment"]));
+}
+
+/// abstractExtensionService.ts `_startExtensionHostsIfNecessary`: a restarted host starts as the window's first one,
+/// with the window's user data folder (main.rs `--user-data-dir`), not one derived again from the settings path.
+#[gpui::test]
+fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
+    // The exthost-session thread wakes the window's status loop.
+    cx.executor().allow_parking();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-restart-start-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("settings/User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let (opened, host_opened) = std::sync::mpsc::channel();
+    let user_data = dir.join("user-data");
+    workbench.update(cx, |workbench, _| {
+        workbench.extensions_viewlet.user = Some(exthost::extension_management::UserExtensions::new(dir.join("extensions"), "1.148.0"));
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Silent(opened), user_data: user_data.clone() });
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let (init, peer) = host_opened.recv_timeout(std::time::Duration::from_secs(10)).expect("the restart starts a host");
+    drop(peer);
+    assert_eq!(init["environment"]["globalStorageHome"], exthost::scan::file_uri(&user_data.join("User/globalStorage")));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: a running debug session (debugService.ts `onWillStop`)

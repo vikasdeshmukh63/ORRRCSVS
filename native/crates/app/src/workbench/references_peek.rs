@@ -12,6 +12,7 @@ use crate::commands::Outcome;
 use crate::editor::decoration_types::TextDecoration;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VerticalReveal, Viewport, char_column, utf16_column};
 use crate::references_model::{Location, ReferencesModel};
+use crate::workbench::editor_options::STABLE_PEEK;
 
 /// referencesTree.ts `Delegate.getHeight`.
 const ROW_HEIGHT: f32 = 23.;
@@ -160,7 +161,7 @@ impl Workbench {
             return;
         }
         let layout = self.open_peek_zone(&LAYOUT, range.start);
-        self.reveal_peek_range(range.start, range.end);
+        self.reveal_peek_range(range.start, range.end, cx);
         let editor = self.editors.active().expect("the peek opens in the active editor");
         let uri = editor.document().uri_string();
         let start = (range.start.line + 1, utf16_column(&editor.document().lines[range.start.line], range.start.column) + 1);
@@ -497,7 +498,7 @@ impl Workbench {
                     let Some(reference) = workbench.focused_reference_row().or_else(|| workbench.references_peek.widget.as_ref()?.revealed) else { return };
                     let side = modifiers.control || modifiers.platform || modifiers.alt;
                     // `editor.stablePeek` keeps the peek open on a double click in the preview.
-                    if side || workbench.setting("editor.stablePeek") != json!(true) {
+                    if side || !workbench.global_editor_option(&STABLE_PEEK) {
                         workbench.open_peek_reference(reference, side, false, window, cx);
                     }
                 });

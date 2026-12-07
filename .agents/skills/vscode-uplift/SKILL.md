@@ -16,7 +16,7 @@ Equal versions: report "VSRustium follows the newest release" and stop. Otherwis
 
 ## 2. Map the diff
 
-`bun port/tools/uplift-diff.ts <to>` maps every changed upstream file to its `port/ledger.md` row and groups the rows: to port, new upstream unit, removed by decision, tests only, API typings, not mapped. Save its output; the plan cites its numbers.
+`bun port/tools/uplift-diff.ts <to>` maps every changed upstream file to its `port/ledger/units` row and groups the rows: to port, new upstream unit, removed by decision, tests only, API typings, not mapped. Save its output; the plan cites its numbers.
 
 ## 3. Triage
 

@@ -14,7 +14,7 @@ use super::Workbench;
 use super::editor_message::horizontal_in_page;
 use super::markdown_view::MarkdownStyle;
 use crate::commands::Outcome;
-use crate::editor::{LINE_HEIGHT, OpenEditor, utf16_column, column_x};
+use crate::editor::{OpenEditor, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markdown::{MarkdownString, parse};
 
@@ -25,8 +25,8 @@ const INVOKE: u64 = 1;
 const TRIGGER_CHARACTER: u64 = 2;
 const CONTENT_CHANGE: u64 = 3;
 const UI_FONT: &str = ".SystemUIFont";
-const EDITOR_FONT: &str = "Menlo";
-const EDITOR_FONT_SIZE: f32 = 12.;
+/// `--monaco-monospace-font`, the font of the overload counter.
+const MONOSPACE_FONT: &str = "Menlo";
 /// cornerRadius-large.
 const RADIUS: f32 = 8.;
 
@@ -267,7 +267,7 @@ impl Workbench {
         let candidate = Candidate { uri: &uri, language: &language };
         let (mut trigger, mut retrigger) = (false, false);
         for registration in self.language_features.ordered(REGISTER, &candidate) {
-            let metadata = registration.args.get(2).unwrap_or(&Value::Null);
+            let metadata = &registration.metadata;
             let has = |key: &str| metadata[key].as_array().into_iter().flatten().filter_map(Value::as_str).any(|character| character.chars().next() == Some(last));
             trigger |= has("triggerCharacters");
             retrigger |= has("triggerCharacters") || has("retriggerCharacters");
@@ -316,6 +316,8 @@ impl Workbench {
         let signatures = signatures(hints);
         let active_signature = (hints["activeSignature"].as_u64().unwrap_or(0) as usize).min(signatures.len() - 1);
         let signature = &signatures[active_signature];
+        // parameterHintsWidget.ts `updateFont`: the editor's font size and line height, its family in the signature.
+        let font = self.editor_font_info(editor);
         let head = editor.selection().head;
         let text = &editor.document().lines[head.line];
         let left = column_x(text, head.column, editor.document().indentation.tab_size) * char_width - editor.scroll.left + content_left;
@@ -327,7 +329,7 @@ impl Workbench {
         let left = horizontal_in_page(left, size.width, editor_bounds, window_size);
         // contentWidgets.ts: ABOVE when the box fits above the line in the window, else BELOW.
         let fits_above = editor_bounds.origin.y + anchor_top - size.height >= 0.;
-        let top = if fits_above { anchor_top - size.height } else { anchor_top + LINE_HEIGHT };
+        let top = if fits_above { anchor_top - size.height } else { anchor_top + font.line_height };
         let max_height = (editor_bounds.size.height / 4.).max(250.);
         let high_contrast = self.theme.kind.is_high_contrast();
         let border = self.color("editorHoverWidget.border");
@@ -349,7 +351,7 @@ impl Workbench {
                     .child(label[end..].to_string())
             }
         };
-        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false };
+        let style = MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(font) };
         let language = &editor.document().language_id;
         let mut docs = Vec::new();
         if let Some(documentation) = active_parameter.map(|parameter| &parameter["documentation"]).filter(|documentation| has_text(documentation)) {
@@ -362,7 +364,7 @@ impl Workbench {
         let signature_row = div()
             .px(px(5.))
             .py(px(4.))
-            .font_family(EDITOR_FONT)
+            .font_family(font.family)
             .child(code)
             .when(has_docs, |row| row.border_b_1().border_color(border.opacity(0.5)));
         let body = div()
@@ -403,7 +405,7 @@ impl Workbench {
                 window.focus(&workbench.editor_focus, cx);
                 workbench.cycle_parameter_hints(false, cx);
             })))
-            .child(div().h(px(12.)).line_height(px(12.)).font_family(EDITOR_FONT).child(overloads))
+            .child(div().h(px(12.)).line_height(px(12.)).font_family(MONOSPACE_FONT).child(overloads))
             .child(self.icon("chevron-down", 16., 16., icon_color).id("parameter-hints-next").cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
                 cx.stop_propagation();
                 window.focus(&workbench.editor_focus, cx);
@@ -418,15 +420,15 @@ impl Workbench {
             .max_h(px(max_height))
             .overflow_hidden()
             .flex()
-            .when(multiple, |widget| widget.min_h(px(3.3 * 1.5 * EDITOR_FONT_SIZE)))
+            .when(multiple, |widget| widget.min_h(px(3.3 * font.size)))
             .border(px(if high_contrast { 2. } else { 1. }))
             .border_color(border)
             .rounded(px(RADIUS))
             .bg(self.color("editorHoverWidget.background"))
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .font_family(UI_FONT)
-            .text_size(px(EDITOR_FONT_SIZE))
-            .line_height(px(1.5 * EDITOR_FONT_SIZE))
+            .text_size(px(font.size))
+            .line_height(px(font.line_height))
             .cursor_default()
             .occlude()
             .when(measured.is_none(), |widget| widget.invisible())

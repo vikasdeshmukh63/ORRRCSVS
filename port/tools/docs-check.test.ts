@@ -3,13 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// A repo with one crate file (`open_window`, and an unsafe block), the architecture text and the unsafe inventory given.
-function check(architecture: string, inventory = '| `app/src/main.rs` | libc | a fact |') {
+// A repo with one crate file (`open_window`, and an unsafe block), the architecture text, the unsafe inventory and the
+// crate table given.
+function check(architecture: string, inventory = '| `app/src/main.rs` | libc | a fact |', crateTable = '| `app` | The binary. |', glossary = '') {
 	const root = mkdtempSync(join(tmpdir(), 'docs-check-test-'));
 	mkdirSync(join(root, 'native/crates/app/src'), { recursive: true });
 	mkdirSync(join(root, 'docs'));
 	writeFileSync(join(root, 'native/crates/app/src/main.rs'), 'fn open_window() {\n    // SAFETY: a fact.\n    unsafe { libc::getpid() };\n}\n');
-	writeFileSync(join(root, 'ARCHITECTURE.md'), architecture);
+	writeFileSync(join(root, 'ARCHITECTURE.md'), `${architecture}\n${crateTable}\n`);
+	writeFileSync(join(root, 'GLOSSARY.md'), glossary);
 	writeFileSync(join(root, 'docs/memory-safety.md'), `| File | Calls | Relies on |\n|---|---|---|\n${inventory}\n`);
 	const run = Bun.spawnSync(['bun', join(import.meta.dir, 'docs-check.ts'), root]);
 	rmSync(root, { recursive: true });
@@ -36,4 +38,12 @@ test('a Rust file cited from inside a crate fails: it would pass unchecked', () 
 test('the unsafe inventory and the files that hold unsafe code must agree', () => {
 	expect(check('', '').out).toContain('app/src/main.rs holds unsafe code and is not in the inventory');
 	expect(check('', '| `app/src/main.rs` | libc | a fact |\n| `app/src/safe.rs` | none | none |').out).toContain('app/src/safe.rs is in the inventory and holds no unsafe code');
+});
+
+test('a crate without a row in the crate table fails', () => {
+	expect(check('', undefined, '').out).toContain('ARCHITECTURE.md: the crate app has no row in the crate table');
+});
+
+test('GLOSSARY.md is checked as the other documents', () => {
+	expect(check('', undefined, undefined, '`app/src/gone.rs`').out).toContain('GLOSSARY.md:1: `app/src/gone.rs` does not exist');
 });

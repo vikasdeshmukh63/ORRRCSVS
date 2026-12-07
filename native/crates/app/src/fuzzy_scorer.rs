@@ -192,6 +192,14 @@ pub fn score_item_fuzzy(item: Option<&ScorerItem>, query: &PreparedQuery, allow_
     item_score
 }
 
+/// `scoreItemFuzzy` without the cache, for a list scored once per query.
+pub fn score_item_uncached(item: &ScorerItem, query: &PreparedQuery, allow_non_contiguous_matches: bool) -> ItemScore {
+    if query.piece.normalized.is_empty() || item.label.is_empty() {
+        return ItemScore::default();
+    }
+    do_score_item_fuzzy(item.label, item.description, item.path, query, allow_non_contiguous_matches)
+}
+
 fn do_score_item_fuzzy(label: &str, description: Option<&str>, path: Option<&str>, query: &PreparedQuery, allow_non_contiguous_matches: bool) -> ItemScore {
     let prefer_label_matches = path.is_none_or(str::is_empty) || !query.contains_path_separator;
 
@@ -310,6 +318,11 @@ fn normalize_matches(mut matches: Matches) -> Matches {
 pub fn compare_items_by_fuzzy_score(item_a: &ScorerItem, item_b: &ScorerItem, query: &PreparedQuery, allow_non_contiguous_matches: bool, cache: &mut FuzzyScorerCache) -> Ordering {
     let item_score_a = score_item_fuzzy(Some(item_a), query, allow_non_contiguous_matches, cache);
     let item_score_b = score_item_fuzzy(Some(item_b), query, allow_non_contiguous_matches, cache);
+    compare_item_scores(item_a, &item_score_a, item_b, &item_score_b, query)
+}
+
+/// `compareItemsByFuzzyScore` with both items scored already.
+pub fn compare_item_scores(item_a: &ScorerItem, item_score_a: &ItemScore, item_b: &ScorerItem, item_score_b: &ItemScore, query: &PreparedQuery) -> Ordering {
     let score_a = item_score_a.score;
     let score_b = item_score_b.score;
 
@@ -350,8 +363,8 @@ pub fn compare_items_by_fuzzy_score(item_a: &ScorerItem, item_b: &ScorerItem, qu
     }
 
     // 5.) scores are identical: prefer more compact matches (label and description)
-    let a_match_distance = compute_label_and_description_match_distance(item_a, &item_score_a);
-    let b_match_distance = compute_label_and_description_match_distance(item_b, &item_score_b);
+    let a_match_distance = compute_label_and_description_match_distance(item_a, item_score_a);
+    let b_match_distance = compute_label_and_description_match_distance(item_b, item_score_b);
     if a_match_distance != 0 && b_match_distance != 0 && a_match_distance != b_match_distance {
         return if b_match_distance > a_match_distance { Ordering::Less } else { Ordering::Greater };
     }

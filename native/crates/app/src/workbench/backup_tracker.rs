@@ -207,7 +207,7 @@ impl Workbench {
             return;
         }
         let mut dirty = Vec::new();
-        for model in self.editors.editors.iter().chain(&self.editors.models).filter(|model| tracked(model) && model.is_dirty()) {
+        for model in self.editors.all_editors().filter(|model| tracked(model) && model.is_dirty()) {
             let document = model.document();
             dirty.push(((document.scheme.clone(), document.path.clone()), model.alternative_version_id()));
         }
@@ -371,7 +371,7 @@ impl Workbench {
         if tracker.home.is_none() {
             return true;
         }
-        let dirty: Vec<(String, PathBuf)> = self.editors.editors.iter().chain(&self.editors.models).filter(|model| tracked(model) && model.is_dirty()).map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
+        let dirty: Vec<(String, PathBuf)> = self.editors.all_editors().filter(|model| tracked(model) && model.is_dirty()).map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
         let mut all = true;
         for key in dirty {
             if self.lifecycle.backups.backed_up.get(&key) != self.editors.model(&key.0, &key.1).map(OpenEditor::alternative_version_id).as_ref() {
@@ -384,7 +384,7 @@ impl Workbench {
     /// workingCopyBackupTracker.ts `getUnattendedRestartBlocker`: a modified working copy that a shutdown would ask
     /// about, save, or lose.
     pub(super) fn working_copy_restart_blocker(&self) -> Option<&'static str> {
-        let models: Vec<&OpenEditor> = self.editors.editors.iter().chain(&self.editors.models).filter(|model| tracked(model) && model.is_dirty()).collect();
+        let models: Vec<&OpenEditor> = self.editors.all_editors().filter(|model| tracked(model) && model.is_dirty()).collect();
         let custom = self.dirty_documents(DocumentKind::Custom);
         let notebooks = self.dirty_documents(DocumentKind::Notebook);
         if models.is_empty() && custom.is_empty() && notebooks.is_empty() {

@@ -15,6 +15,7 @@ use super::editor_status::{StatusPick, label_item};
 use crate::editor::OpenEditor;
 use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, UnicodeHighlighterOptions, UnicodeHighlights, compute_unicode_highlights, is_invisible_character};
 use crate::quick_input::{Entry, Kind, QuickInput};
+use crate::workbench::editor_options::UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS;
 
 #[cfg(test)]
 mod tests;
@@ -79,7 +80,7 @@ impl Workbench {
     /// `ShowExcludeOptions`: the hover's "Adjust settings" picker for one character.
     pub(super) fn show_unicode_exclude_options(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let user_locales = self.settings.lock().unwrap().configuration.inspect("editor.unicodeHighlight.allowedLocales", &Overrides::default()).user_local.value;
-        let allowed_characters = self.setting("editor.unicodeHighlight.allowedCharacters");
+        let allowed_characters = self.setting(UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS.key);
         let Some(options) = unicode_exclude_options(args, user_locales, allowed_characters) else { return };
         let rows = options.into_iter().map(|(label, key, value)| (Entry::Item(label_item(&label)), StatusPick::UserSetting { key, value })).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);

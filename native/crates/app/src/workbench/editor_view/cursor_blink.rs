@@ -6,6 +6,7 @@ use gpui::{App, Context, EntityId, Task, Window};
 
 use super::super::Workbench;
 use crate::editor::{OpenEditor, Selection};
+use crate::workbench::editor_options::CURSOR_BLINKING;
 
 /// viewCursors.ts `BLINK_INTERVAL`.
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -101,11 +102,11 @@ impl Workbench {
     /// cursors last changed (`_startCursorBlinkAnimation`); "solid" and a read-only editor keep them.
     pub(in crate::workbench) fn focused_cursor_look(&self, editor: &OpenEditor, layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Option<CursorLook> {
         let mut blink = self.cursor_blink.borrow_mut();
-        let style = match self.language_setting(editor, "editor.cursorBlinking").as_str() {
-            Some("blink") => Some(Style::Blink),
-            Some("smooth") => Some(Style::Smooth),
-            Some("phase") => Some(Style::Phase),
-            Some("expand") => Some(Style::Expand),
+        let style = match self.editor_option(editor, &CURSOR_BLINKING) {
+            "blink" => Some(Style::Blink),
+            "smooth" => Some(Style::Smooth),
+            "phase" => Some(Style::Phase),
+            "expand" => Some(Style::Expand),
             _ => None,
         };
         // A screenshot draws the cursor as ref-screenshot's `editor.cursorBlinking: solid` does.

@@ -276,8 +276,7 @@ impl Workbench {
             details = details.child(div().child(format!("Released {date}")));
             details_height += LINE;
         }
-        let logo = self.app_root.join("src/vs/workbench/browser/media/code-icon.svg");
-        tooltip = tooltip.child(div().flex().gap(px(12.)).child(div().id("update-tooltip-logo").flex_none().size(px(48.)).p(px(5.)).role(gpui::Role::Image).aria_label(crate::product::name_long().to_owned()).child(img(logo).size_full())).child(details));
+        tooltip = tooltip.child(div().flex().gap(px(12.)).child(div().id("update-tooltip-logo").flex_none().size(px(48.)).p(px(5.)).role(gpui::Role::Image).aria_label(crate::product::name_long().to_owned()).child(img(self.app_logo.clone()).size_full())).child(details));
         height += GAP + details_height.max(48.);
 
         if let Some(progress) = content.progress {

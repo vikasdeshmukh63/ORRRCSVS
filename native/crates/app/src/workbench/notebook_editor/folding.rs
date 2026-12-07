@@ -9,6 +9,7 @@ use super::CellRow;
 use crate::commands::Outcome;
 use super::super::editor_view::EDITOR_FONT;
 use crate::notebook::{CODE, NotebookModel, layout, outline};
+use crate::workbench::editor_options::FONT_SIZE;
 
 impl Workbench {
     /// `notebook-folding-indicator`: centered in the markdown gutter, the expanded chevron only on the hovered or
@@ -49,7 +50,7 @@ impl Workbench {
         let label = if length == 1 { "1 cell hidden".to_owned() } else { format!("{length} cells hidden") };
         let font_size = match self.setting("notebook.output.fontSize").as_f64() {
             Some(size) if size > 0. => size,
-            _ => self.setting("editor.fontSize").as_f64().unwrap_or(12.),
+            _ => self.setting(FONT_SIZE.key).as_f64().unwrap_or(12.),
         };
         let button = |icon: &str, id: &'static str| {
             self.icon(icon, 20., 16., self.color("icon.foreground"))

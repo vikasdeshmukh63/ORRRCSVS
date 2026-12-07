@@ -18,6 +18,8 @@ use super::content_hover_view::RADIUS;
 use super::editor_message::layout_in_page;
 use super::peek_view::UI_FONT;
 use super::hover::{HoverContent, HoverOptions};
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::menus::{ALWAYS_SHOW_INLINE_TOOLBAR, MenuAction, MenuId, menu_actions, menu_group_actions};
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
@@ -132,8 +134,8 @@ impl Workbench {
     pub(super) fn inline_completion_providers_changed(&mut self) {
         let mut matchers = Vec::new();
         for registration in self.language_features.all(REGISTER) {
-            let extension = registration.args[3].as_str().unwrap_or_default();
-            let exact = match registration.args[5].as_str() {
+            let extension = &registration.extension_id;
+            let exact = match &registration.group_id {
                 Some(group) => format!("{extension}:{group}"),
                 None => extension.to_owned(),
             };
@@ -216,20 +218,21 @@ impl Workbench {
         context.insert("inlineSuggestionHasIndentationLessThanTabSize".into(), json!(less_than_tab_size));
     }
 
-    pub(super) fn inline_completion_handles(&self, editor: &OpenEditor) -> Vec<(u64, Vec<Value>)> {
+    pub(super) fn inline_completion_handles(&self, editor: &OpenEditor) -> Vec<(u64, Option<u64>)> {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| (registration.handle, registration.args.clone())).collect()
+        self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| (registration.handle, registration.debounce_delay_ms)).collect()
     }
 
-    /// `createStateWithAppliedEdit`, then the refetch of a text change: typing (and the keyboard's deletes and Tab,
-    /// `onDidType`) starts a session or asks again, any other edit asks again while a session runs.
+    /// `createStateWithAppliedEdit`, then the refetch of a text change: typing (`onDidType`) and the edits of the
+    /// controller's `triggerCommands` start a session or ask again, any other edit asks again while a session runs.
     pub(super) fn inline_completions_edited(&mut self, change: &ContentChanged, source: &str, cx: &mut Context<Self>) {
         self.rebase_inline_completions();
         self.update_ghost_text(cx);
         let Some(editor) = self.editors.active() else { return };
-        let starts = match source == "keyboard" {
+        let triggers = matches!(source, "keyboard" | "tab" | "deleteLeft" | "deleteRight" | "editor.action.insertLineAfter" | "editor.action.insertLineBefore");
+        let starts = match triggers {
             true => self.suggest_setting(editor, "editor.inlineSuggest.enabled") != json!(false),
             false => self.inline_completions.active,
         };
@@ -330,7 +333,7 @@ impl Workbench {
         // `debounceDelayMs` of the providers, the feature's otherwise.
         let delay = match explicit {
             true => Duration::ZERO,
-            false => providers.iter().filter_map(|(_, args)| args.get(8).and_then(Value::as_u64)).max().map_or(DEBOUNCE, Duration::from_millis),
+            false => providers.iter().filter_map(|(_, debounce)| *debounce).max().map_or(DEBOUNCE, Duration::from_millis),
         };
         self.inline_completions.request = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
@@ -360,7 +363,7 @@ impl Workbench {
         }));
     }
 
-    fn request_inline_completions(&self, model_id: u32, explicit: bool, change_hint: &Value, providers: &[(u64, Vec<Value>)]) -> Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)> {
+    fn request_inline_completions(&self, model_id: u32, explicit: bool, change_hint: &Value, providers: &[(u64, Option<u64>)]) -> Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)> {
         let Some(editor) = self.editors.active().filter(|editor| editor.model_id == model_id) else { return Vec::new() };
         let uri = editor.document().uri();
         let head = editor.selection().head;
@@ -767,7 +770,7 @@ impl Workbench {
                 let mut edits = vec![(item.edit.start, item.edit.end, String::new(), false)];
                 edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
                 let change = editor.execute_edits(edits, Some(vec![crate::editor::Selection::caret(item.edit.start)]), EditReason::Unknown("inlineSuggestion.accept"));
-                self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+                self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
                 let snippets = [(item.edit.start, item.edit.start, template.as_str(), false)];
                 self.insert_snippets(super::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: false, undo_stop_after: true, reason: "inlineSuggestion.accept" }, cx);
             }
@@ -781,7 +784,7 @@ impl Workbench {
                 edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
                 let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown("inlineSuggestion.accept"));
                 editor.push_undo_stop();
-                self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+                self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
             }
         }
         if let Some(id) = item.command["id"].as_str().filter(|id| !id.is_empty()) {
@@ -822,7 +825,7 @@ impl Workbench {
         let edits = replacements.into_iter().map(|edit| (edit.start, edit.end, edit.text, false)).collect();
         let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown("inlineSuggestion.accept"));
         self.host.send("ExtHostLanguageFeatures", "$handleInlineCompletionPartialAccept", vec![json!(item.handle), json!(item.pid), json!(item.idx), json!(text.encode_utf16().count()), json!({ "kind": if kind == PartialKind::Word { 0 } else { 1 }, "acceptedLength": text.encode_utf16().count() })]);
-        self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
     }
 
     /// ghostTextView.ts: a ghost text part drawn in the gap of its injected text in `editorGhostText.foreground`, italic
@@ -834,7 +837,7 @@ impl Workbench {
     }
 
     fn ghost_text_row(&self, text: String, italic: bool) -> gpui::Div {
-        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(EDITOR_FONT).text_color(self.foreground_or("editorGhostText.foreground"));
+        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(self.editors.active().map_or(EDITOR_FONT, |editor| self.editor_font_family(editor))).text_color(self.foreground_or("editorGhostText.foreground"));
         if let Some(background) = self.theme.color("editorGhostText.background") {
             row = row.bg(background);
         }

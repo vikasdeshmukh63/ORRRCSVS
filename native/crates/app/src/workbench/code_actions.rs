@@ -208,7 +208,7 @@ impl Workbench {
         let settings_renderer = self.has_unsupported_settings_code_actions(editor);
         context.insert("editorHasCodeActionsProvider".into(), json!(!providers.is_empty() || snippets || settings_renderer));
         if self.active_editor_readonly().is_none() {
-            let mut kinds: Vec<&str> = providers.iter().flat_map(|registration| provided_kinds(&registration.args)).collect();
+            let mut kinds: Vec<&str> = providers.iter().flat_map(|registration| provided_kinds(&registration.metadata)).collect();
             // `FileTemplateCodeActionProvider.providedCodeActionKinds`.
             if snippets {
                 kinds.push("refactor.surround");
@@ -247,7 +247,7 @@ impl Workbench {
     /// `CodeActionsContribution.updateConfigurationSchema` on a provider change.
     fn code_actions_on_save_kinds_changed(&mut self) {
         let registrations: Vec<_> = self.language_features.all(REGISTER).collect();
-        let mut kinds: Vec<&str> = registrations.iter().flat_map(|registration| provided_kinds(&registration.args)).collect();
+        let mut kinds: Vec<&str> = registrations.iter().flat_map(|registration| provided_kinds(&registration.metadata)).collect();
         kinds.dedup();
         let source_kinds: Vec<&str> = kinds.iter().copied().filter(|kind| contains(SOURCE, kind)).collect();
         let registry = &mut self.settings.lock().unwrap().registry;
@@ -378,13 +378,13 @@ impl Workbench {
         let context = json!({ "only": trigger.filter.include, "trigger": trigger.kind });
         let mut calls = Vec::new();
         for registration in self.language_features.ordered(REGISTER, &candidate) {
-            let kinds = provided_kinds(&registration.args);
-            if registration.args.get(2).is_some_and(|metadata| metadata["providedKinds"].is_array()) && !kinds.iter().any(|kind| may_include_kind(&provider_filter, kind)) {
+            let kinds = provided_kinds(&registration.metadata);
+            if registration.metadata["providedKinds"].is_array() && !kinds.iter().any(|kind| may_include_kind(&provider_filter, kind)) {
                 continue;
             }
             let args = vec![json!(registration.handle), uri.clone(), range.clone(), context.clone()];
             let call = self.host.call_cancellable("ExtHostLanguageFeatures", "$provideCodeActions", args);
-            let documentation = registration.args.get(2).map(|metadata| metadata["documentation"].clone()).unwrap_or_default();
+            let documentation = registration.metadata["documentation"].clone();
             calls.push((registration.handle, call, documentation));
         }
         // The settings renderer's provider matches the file's path, so it scores above the snippet providers' `*`,
@@ -452,7 +452,7 @@ impl Workbench {
     /// Preview with `preview` or an edit that needs confirmation), then its command runs unless the edit was not
     /// applied; a failed command is an error notification. With `retrigger` an automatic request follows.
     pub(super) fn apply_code_action(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, preview: bool, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
-        let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.args.get(5) == Some(&json!(true)));
+        let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
             true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
             false => None,
@@ -529,7 +529,7 @@ impl Workbench {
             let resolving = workbench.update(cx, |workbench, _| {
                 let mut resolving = Vec::new();
                 for (index, item) in set.valid.iter().enumerate().take(resolve_count) {
-                    let supports_resolve = workbench.language_features.registration(item.handle).is_some_and(|registration| registration.args.get(5) == Some(&json!(true)));
+                    let supports_resolve = workbench.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
                     if supports_resolve && item.action["edit"].is_null() {
                         resolving.push((index, workbench.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])));
                     }
@@ -1011,8 +1011,8 @@ fn intersects(a: &str, b: &str) -> bool {
     contains(a, b) || contains(b, a)
 }
 
-fn provided_kinds(args: &[Value]) -> Vec<&str> {
-    args.get(2).and_then(|metadata| metadata["providedKinds"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect()
+fn provided_kinds(metadata: &Value) -> Vec<&str> {
+    metadata["providedKinds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
 /// `excludesAction`: an exclude that contains the kind, unless the include is more specific.

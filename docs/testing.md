@@ -8,7 +8,7 @@ Builds and tests run on the build machine (the Studio), not on a laptop: `port/t
 
 `port/tools/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both. Use it on any machine, through `port/tools/studio` too.
 
-`.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, licenses, advisories), clippy's SAFETY check, and `cargo test --workspace` on macOS and Linux. The Linux test jobs are `expected-red` until milestone M23 closes its test gaps; Windows (M24) is paused and runs by hand in `windows.yml`. The checks that need the reference app and a window do not run there.
+`.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, licenses, advisories), clippy's SAFETY check, `cargo test --workspace` on macOS and Linux, and a smoke run of the dev build on macOS arm64 and Linux x64 (`port/tools/linux/smoke`: the app starts in a window, git and emmet activate, an edit saves to disk). The Linux test jobs are `expected-red` until milestone M23 closes its test gaps; Windows (M24) is paused and runs by hand in `windows.yml`. The checks that need the reference app and a window do not run there.
 
 The workspace has about 4000 tests. The `app` suite takes about a minute after the build.
 
@@ -25,7 +25,7 @@ The workspace has about 4000 tests. The `app` suite takes about a minute after t
 | Performance gates | Frame times and startup stay in budget. | ignored tests and `port/tools/bench` ([performance.md](performance.md)) |
 | Repository checks | The ledger, the licenses and the documents agree with the code. | `port/tools/ledger-check.ts`, `port/tools/check-licenses`, `port/tools/docs-check.ts` |
 
-Each unit row of `port/ledger.md` names the narrowest check that proves the unit. Run that one first.
+Each unit row of `port/ledger/units` names the narrowest check that proves the unit. Run that one first.
 
 ## Ported unit tests
 

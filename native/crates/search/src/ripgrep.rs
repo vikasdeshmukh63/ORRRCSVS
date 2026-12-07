@@ -64,7 +64,7 @@ pub struct Finished {
 pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, count_symlink_loops: bool, on_line: &mut dyn FnMut(&str) -> bool) -> std::io::Result<Finished> {
     let mut command = Command::new(rg);
     command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // rg.exe is a console app; without this, each search flashes a terminal on Windows.
+    // CREATE_NO_WINDOW: rg.exe is a console program, each search would flash a console window on Windows.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     let mut child = command.spawn()?;
