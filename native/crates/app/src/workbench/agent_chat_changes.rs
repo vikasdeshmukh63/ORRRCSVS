@@ -3,7 +3,7 @@
 //! - an edit card in the transcript for every file write (path, +/-, the diff),
 //! - a change list above the composer with Keep / Undo per file and for all,
 //! - the approval prompt for `run_terminal`,
-//! - Stop for a running turn.
+//! - Stop for a running turn (the button itself is in the composer, see `agent_chat.rs`).
 //!
 //! The data lives in `agent_core::ChangeTracker`; the app only keeps a cached list so a render never diffs files.
 
@@ -256,11 +256,6 @@ impl Workbench {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// Stop in the panel header while a turn runs.
-    pub(super) fn render_agent_stop(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        self.agent_mini_button("agent-stop", "Stop", |workbench, _, cx| workbench.agent_stop(cx), cx)
     }
 
     pub(super) fn agent_resolve_approval(&mut self, decision: Decision, cx: &mut Context<Self>) {

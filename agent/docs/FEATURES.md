@@ -174,3 +174,4 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 | 2026-12-03 | Phase 4 start: `@file` mentions, inline edit command, `.orca/checkpoints` + restore picker |
 | 2026-12-04 | Real providers + Agent Settings panel: OpenAI / Anthropic / OpenCode / Ollama / custom; OS secret store for keys (A2/A10) |
 | 2026-12-07 | Agent writes and tracks changes (A3/A6/A7/A8): `edit_file` / `write_file` / `delete_file` / `list_dir`; `ChangeTracker` with diff, keep and undo; edit cards, change list, approval prompt and Stop in the chat; SEARCH/REPLACE protocol for models without tool calling; mode-aware system prompt |
+| 2026-12-07 | Chat readability and controls: Markdown parsed into blocks (tables, numbered and task lists, quotes, links, inline code chips, line breaks kept); code blocks with a language label, Copy and syntax colors; mode switch, model, @, clear, settings and Send/Stop moved under the input; Esc stops a running turn |

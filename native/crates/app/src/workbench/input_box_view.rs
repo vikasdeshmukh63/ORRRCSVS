@@ -634,6 +634,11 @@ impl Workbench {
                     _ => {}
                 }
             }
+            if keystroke.key == "escape" && self.agent_chat.cancel.is_some() {
+                cx.stop_propagation();
+                self.agent_stop(cx);
+                return;
+            }
             if keystroke.key == "enter" && !modifiers.shift {
                 cx.stop_propagation();
                 self.accept_agent_chat_input(window, cx);

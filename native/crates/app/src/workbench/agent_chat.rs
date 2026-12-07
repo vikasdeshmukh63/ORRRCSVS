@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use agent_core::{
@@ -14,7 +14,7 @@ use agent_core::{
 use config::configuration::Overrides;
 use futures::StreamExt;
 use gpui::{
-    App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString, Styled, Window, div,
+    App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
     point, prelude::FluentBuilder, px, relative,
 };
 use search::ripgrep::Cancellation;
@@ -52,6 +52,14 @@ pub(crate) struct ChatLine {
     pub text: SharedString,
     /// Set on `edit` lines: the file write the line stands for.
     pub edit: Option<EditCard>,
+    /// The parsed Markdown of `text`, made on first draw and shared by clones.
+    pub md: Arc<OnceLock<Arc<Vec<agent_chat_md::Block>>>>,
+}
+
+impl ChatLine {
+    fn blocks(&self) -> Arc<Vec<agent_chat_md::Block>> {
+        self.md.get_or_init(|| Arc::new(agent_chat_md::parse(&self.text))).clone()
+    }
 }
 
 /// Active `@path` token under the caret + filtered file matches.
@@ -92,6 +100,8 @@ pub(crate) struct AgentChat {
     pub pending_approval: Option<PendingApproval>,
     /// Stops the running turn.
     pub cancel: Option<watch::Sender<bool>>,
+    /// The code block whose Copy button was just pressed ("Copied" for a moment).
+    pub copied: Option<SharedString>,
 }
 
 impl AgentChat {
@@ -115,6 +125,7 @@ impl AgentChat {
             change_list: Vec::new(),
             pending_approval: None,
             cancel: None,
+            copied: None,
         }
     }
 }
@@ -213,6 +224,10 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        self.commands.register("orr.workbench.action.stopAgent", |workbench, _, _, cx| {
+            workbench.agent_stop(cx);
+            Outcome::done()
+        });
         self.commands.register("orr.workbench.action.cycleAgentMode", |workbench, _, _, cx| {
             workbench.agent_chat.mode = workbench.agent_chat.mode.cycle();
             cx.notify();
@@ -297,7 +312,7 @@ impl Workbench {
             return;
         }
         let prompt = self.agent_chat.input.value.trim().to_owned();
-        if prompt.is_empty() {
+        if prompt.is_empty() || self.agent_chat.cancel.is_some() {
             return;
         }
         self.agent_chat.input.set_value(String::new());
@@ -562,7 +577,7 @@ impl Workbench {
                         UiUpdate::FileChanged { path, kind, added, removed, diff } => {
                             workbench.flush_streaming_assistant();
                             let card = EditCard { path: path.clone().into(), kind, added, removed, diff: diff.into() };
-                            workbench.agent_chat.lines.push(ChatLine { role: "edit".into(), text: path.into(), edit: Some(card) });
+                            workbench.agent_chat.lines.push(ChatLine { role: "edit".into(), text: path.into(), edit: Some(card), ..Default::default() });
                             workbench.agent_refresh_changes();
                             workbench.scroll_agent_chat_to_bottom();
                         }
@@ -578,7 +593,12 @@ impl Workbench {
                         }
                         UiUpdate::Done => {
                             workbench.flush_streaming_assistant();
-                            workbench.agent_chat.status = "Done".into();
+                            if workbench.agent_chat.status.as_ref() == "Stopping…" {
+                                workbench.agent_chat.lines.push(ChatLine { role: "system".into(), text: "Stopped. Changes made so far are kept; review them below.".into(), ..Default::default() });
+                                workbench.agent_chat.status = "Stopped".into();
+                            } else {
+                                workbench.agent_chat.status = "Done".into();
+                            }
                             workbench.finish_agent_turn();
                             workbench.scroll_agent_chat_to_bottom();
                         }
@@ -639,74 +659,82 @@ impl Workbench {
             return self.render_agent_settings_panel(window, cx);
         }
 
-        let muted = self.color("descriptionForeground");
-        let fg = self.color("foreground");
+        let pal = self.md_palette();
+        let (muted, fg) = (pal.muted, pal.fg);
         let side = self.color("sideBar.background");
         let bubble = self.color("input.background");
-        let code_bg = self.theme.color("textCodeBlock.background").map(Into::into).unwrap_or(bubble);
         let error_fg = self.color("errorForeground");
-        let provider_label = self.agent_chat.settings.provider.label();
-        let border = self.theme.color("panel.border").map(Into::into).unwrap_or_else(|| self.color("input.border"));
-        let status = if self.agent_chat.status.is_empty() {
-            None
-        } else {
-            Some(self.agent_chat.status.clone())
-        };
+        let running = self.agent_chat.cancel.is_some();
 
         let mut transcript = Vec::new();
         if self.agent_chat.lines.is_empty() && self.agent_chat.streaming.is_empty() {
             transcript.push(
                 div()
-                    .px(px(16.))
-                    .py(px(24.))
+                    .px(px(6.))
+                    .py(px(20.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Orca Agent"))
-                    .child(div().text_size(px(12.)).text_color(muted).child("Ask about this workspace. Use @file for context. In Agent mode Orca edits files, and every change shows as a diff you can keep or undo. Gear opens provider settings."))
+                    .gap(px(8.))
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Orca Agent"))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(muted).child("Ask about this workspace and use @file for context."))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(muted).child("Agent edits files, and every change shows as a diff you can keep or undo. Ask only answers, and Plan proposes steps without changing anything."))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(muted).child("Switch the mode, model and settings under the message box. Stop, or press Esc, halts a running turn."))
                     .into_any_element(),
             );
         } else {
-            for line in &self.agent_chat.lines {
-                transcript.push(self.render_chat_line(line, muted, fg, bubble, code_bg, error_fg, cx));
+            for (index, line) in self.agent_chat.lines.iter().enumerate() {
+                transcript.push(self.render_chat_line(Some(index), line, &pal, bubble, error_fg, cx));
             }
             if !self.agent_chat.streaming.is_empty() {
-                let streaming = ChatLine {
-                    role: "agent".into(),
-                    text: self.agent_chat.streaming.clone().into(),
-                    ..Default::default()
-                };
-                transcript.push(self.render_chat_line(&streaming, muted, fg, bubble, code_bg, error_fg, cx));
+                let streaming = ChatLine { role: "agent".into(), text: self.agent_chat.streaming.clone().into(), ..Default::default() };
+                transcript.push(self.render_chat_line(None, &streaming, &pal, bubble, error_fg, cx));
+            } else if running && self.agent_chat.pending_approval.is_none() {
+                transcript.push(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(self.icon("loading", 14., 12., muted))
+                        .child(div().text_size(px(12.)).text_color(muted).child(self.agent_chat.status.clone()))
+                        .into_any_element(),
+                );
             }
         }
 
         let focused = self.agent_chat.input_focus.is_focused(window);
         let look = InputLook {
             password: false,
-            placeholder: Some("Message Orca… (@file)".into()),
+            placeholder: Some(if running { "Orca is working… Esc to stop" } else { "Message Orca… (@file)" }.into()),
             focused,
         };
+        let input_row = div()
+            .w_full()
+            .h(px(34.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .cursor_text()
+            .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(InputId::AgentChat, look, cx)));
+        let toolbar = self.render_agent_toolbar(&pal, error_fg, running, cx);
         let composer = div()
             .id("orca-agent-composer")
             .flex_none()
             .mx(px(10.))
             .mb(px(10.))
             .mt(px(6.))
-            .h(px(40.))
-            .px(px(10.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .border_1()
             .border_color(self.color(if focused { "focusBorder" } else { "input.border" }))
             .bg(self.color("input.background"))
             .flex()
-            .items_center()
-            .cursor_text()
-            .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(InputId::AgentChat, look, cx)));
+            .flex_col()
+            .child(input_row)
+            .child(toolbar);
 
         let mention_popup = self.render_mention_suggest(muted, fg, cx);
-        let approval = self.render_agent_approval(fg, muted, code_bg, cx);
+        let approval = self.render_agent_approval(fg, muted, pal.code_bg, cx);
         let changes_bar = self.render_agent_changes(fg, muted, cx);
-        let stop_button = self.agent_chat.cancel.is_some().then(|| self.render_agent_stop(cx));
         let scroll = self.agent_chat.scroll.clone();
         let transcript_body = div()
             .id("orca-agent-transcript")
@@ -715,15 +743,11 @@ impl Workbench {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(14.))
             .px(px(12.))
             .py(px(12.))
             .children(transcript);
-        let transcript_scroll = self
-            .scrollable("orca-agent-transcript-scroll", Some(&scroll), transcript_body, cx)
-            .flex_1()
-            .min_h_0()
-            .w_full();
+        let transcript_scroll = self.scrollable("orca-agent-transcript-scroll", Some(&scroll), transcript_body, cx).flex_1().min_h_0().w_full();
 
         div()
             .id("orca-agent-chat")
@@ -733,37 +757,6 @@ impl Workbench {
             .flex()
             .flex_col()
             .bg(side)
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(self.agent_chat.mode.label()))
-                            .child(div().text_size(px(11.)).text_color(muted).child(if self.agent_chat.use_mock {
-                                "mock".to_owned()
-                            } else {
-                                provider_label.to_owned()
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .children(status.map(|status| div().text_size(px(11.)).text_color(muted).child(status)))
-                            .children(stop_button),
-                    ),
-            )
             .child(transcript_scroll)
             .children(mention_popup)
             .children(approval)
@@ -772,19 +765,186 @@ impl Workbench {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Under the input: the mode, the model, the small actions and Send, which becomes Stop while a turn runs.
+    fn render_agent_toolbar(&self, pal: &agent_chat_md::MdPalette, error_fg: gpui::Rgba, running: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let fg = pal.fg;
+        let muted = pal.muted;
+        let active_bg = gpui::Rgba { a: 0.16, ..fg };
+        let hover_bg = self.color("toolbar.hoverBackground");
+
+        let mode_segment = |mode: AgentChatMode, hint: &'static str, cx: &mut Context<Self>| {
+            let active = self.agent_chat.mode == mode;
+            div()
+                .id(SharedString::from(format!("agent-mode-{}", mode.label())))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .when(active, |segment| segment.bg(active_bg).text_color(fg).font_weight(gpui::FontWeight::MEDIUM))
+                .when(!active, |segment| segment.text_color(muted).hover(|style| style.bg(hover_bg).text_color(fg)))
+                .tooltip(self.title_tooltip(hint.to_owned()))
+                .child(mode.label())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        workbench.agent_chat.mode = mode;
+                        cx.notify();
+                    }),
+                )
+        };
+        let modes = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(1.))
+            .child(mode_segment(AgentChatMode::Ask, "Ask: answers only, never changes files", cx))
+            .child(mode_segment(AgentChatMode::Agent, "Agent: edits files and runs commands (asks first)", cx))
+            .child(mode_segment(AgentChatMode::Plan, "Plan: proposes steps, changes nothing", cx));
+
+        let model = self.agent_chat.settings.model.value.trim().to_owned();
+        let model_label = if self.agent_chat.use_mock {
+            "mock".to_owned()
+        } else if model.is_empty() {
+            self.agent_chat.settings.provider.label().to_owned()
+        } else {
+            format!("{} · {}", self.agent_chat.settings.provider.label(), model)
+        };
+        let model_pill = div()
+            .id("agent-model")
+            .flex_1()
+            .min_w_0()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .text_color(muted)
+            .truncate()
+            .cursor_pointer()
+            .hover(|style| style.bg(hover_bg).text_color(fg))
+            .tooltip(self.title_tooltip("Provider and model (open settings)".to_owned()))
+            .child(SharedString::from(model_label))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.open_agent_settings(window, cx);
+                }),
+            );
+
+        let can_send = !self.agent_chat.input.value.trim().is_empty();
+        let send = if running {
+            div()
+                .id("agent-stop")
+                .flex_none()
+                .size(px(26.))
+                .rounded_full()
+                .bg(error_fg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(self.title_tooltip("Stop (Esc)".to_owned()))
+                .child(self.icon("debug-stop", 26., 14., gpui::rgb(0xffffff)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        workbench.agent_stop(cx);
+                    }),
+                )
+        } else {
+            div()
+                .id("agent-send")
+                .flex_none()
+                .size(px(26.))
+                .rounded_full()
+                .bg(gpui::Rgba { a: if can_send { 1.0 } else { 0.35 }, ..self.color("button.background") })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(can_send, |button| button.cursor_pointer())
+                .tooltip(self.title_tooltip("Send (Enter)".to_owned()))
+                .child(self.icon("arrow-up", 26., 14., self.color("button.foreground")))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        workbench.accept_agent_chat_input(window, cx);
+                    }),
+                )
+        };
+
+        let mut actions = div().flex_none().flex().items_center().gap(px(2.));
+        actions = actions.child(self.agent_icon_button("agent-attach", "mention", "Mention a file (@)", cx, |workbench, window, cx| {
+            workbench.edit_agent_chat_input(|input| input.insert(None, "@"), window, cx);
+            window.focus(&workbench.agent_chat.input_focus.clone(), cx);
+        }));
+        if !running {
+            actions = actions.child(self.agent_icon_button("agent-clear", "clear-all", "Clear chat", cx, |workbench, window, cx| {
+                workbench.execute_command(CLEAR_AGENT_COMMAND, Vec::new(), window, cx);
+            }));
+        }
+        if self.agent_chat.use_mock {
+            actions = actions.child(self.agent_icon_button("agent-mock", "beaker", "Mock provider is on (turn off)", cx, |workbench, window, cx| {
+                workbench.execute_command("orr.workbench.action.toggleAgentMock", Vec::new(), window, cx);
+            }));
+        }
+        actions = actions.child(self.agent_icon_button("agent-settings", "gear", "Agent settings", cx, |workbench, window, cx| workbench.open_agent_settings(window, cx)));
+
+        div()
+            .w_full()
+            .px(px(6.))
+            .pb(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(modes)
+            .child(model_pill)
+            .child(actions)
+            .child(send)
+            .into_any_element()
+    }
+
+    fn agent_icon_button(
+        &self,
+        id: &'static str,
+        icon: &str,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+    ) -> gpui::AnyElement {
+        let hover_bg = self.color("toolbar.hoverBackground");
+        self.icon(icon, 24., 14., self.foreground_or("icon.foreground"))
+            .id(id)
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|style| style.bg(hover_bg))
+            .tooltip(self.title_tooltip(hint.to_owned()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_click(workbench, window, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// One transcript entry. `index` is its place in the transcript (None for the streaming reply).
     fn render_chat_line(
         &self,
+        index: Option<usize>,
         line: &ChatLine,
-        muted: gpui::Rgba,
-        fg: gpui::Rgba,
+        pal: &agent_chat_md::MdPalette,
         bubble: gpui::Rgba,
-        code_bg: gpui::Rgba,
         error_fg: gpui::Rgba,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let role = line.role.as_ref();
-        match role {
+        let (fg, muted, code_bg) = (pal.fg, pal.muted, pal.code_bg);
+        let scope = index.map_or_else(|| "stream".to_owned(), |index| format!("m{index}"));
+        match line.role.as_ref() {
             "you" => div()
                 .w_full()
                 .flex()
@@ -792,21 +952,58 @@ impl Workbench {
                 .child(
                     div()
                         .max_w(relative(0.92))
+                        .min_w_0()
                         .px(px(10.))
-                        .py(px(8.))
+                        .py(px(7.))
                         .rounded(px(10.))
                         .bg(bubble)
-                        .child(agent_chat_md::render_chat_markdown(line.text.as_ref(), fg, muted, code_bg)),
+                        .child(self.render_markdown(&line.blocks(), pal, &scope, cx)),
                 )
                 .into_any_element(),
-            "agent" => div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(muted).child("Orca"))
-                .child(agent_chat_md::render_chat_markdown(line.text.as_ref(), fg, muted, code_bg))
-                .into_any_element(),
+            "agent" => {
+                let copy_id = SharedString::from(format!("{scope}-copy"));
+                let text = line.text.to_string();
+                let copied = self.agent_chat.copied.as_ref().is_some_and(|copied| *copied == copy_id);
+                let mut header = div().w_full().flex().items_center().justify_between().child(
+                    div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted).child("Orca"),
+                );
+                // The streaming reply is not finished: no Copy until it is a line of the transcript.
+                if index.is_some() {
+                    let click_id = copy_id.clone();
+                    header = header.child(
+                        div()
+                            .id(copy_id)
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(if copied { pal.added } else { muted })
+                            .hover(|style| style.bg(gpui::Rgba { a: 0.1, ..fg }))
+                            .child(self.icon(if copied { "check" } else { "copy" }, 14., 12., if copied { pal.added } else { muted }))
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    workbench.agent_copy_text(click_id.clone(), text.clone(), window, cx);
+                                }),
+                            ),
+                    );
+                }
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(header)
+                    .child(self.render_markdown(&line.blocks(), pal, &scope, cx))
+                    .into_any_element()
+            }
             "edit" => match &line.edit {
                 Some(card) => self.render_edit_card(card, fg, muted, code_bg, cx),
                 None => div().w_full().text_size(px(11.)).text_color(muted).child(line.text.clone()).into_any_element(),
@@ -820,14 +1017,9 @@ impl Workbench {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(error_fg)
-                .child(div().text_size(px(12.)).text_color(error_fg).child(line.text.clone()))
+                .child(div().text_size(px(12.)).line_height(px(17.)).text_color(error_fg).child(line.text.clone()))
                 .into_any_element(),
-            _ => div()
-                .w_full()
-                .text_size(px(11.))
-                .text_color(muted)
-                .child(line.text.clone())
-                .into_any_element(),
+            _ => div().w_full().px(px(2.)).text_size(px(11.)).line_height(px(16.)).text_color(muted).child(line.text.clone()).into_any_element(),
         }
     }
 
@@ -915,18 +1107,9 @@ impl Workbench {
         )
     }
 
-    fn agent_chat_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let _ = window;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(self.search_action("gear", OPEN_AGENT_SETTINGS_COMMAND, true, cx))
-            .child(self.search_action("comment-discussion", ASK_AGENT_COMMAND, true, cx))
-            .child(self.search_action("arrow-swap", "orr.workbench.action.cycleAgentMode", true, cx))
-            .child(self.search_action("beaker", "orr.workbench.action.toggleAgentMock", true, cx))
-            .child(self.search_action("clear-all", CLEAR_AGENT_COMMAND, true, cx))
-            .into_any_element()
+    /// The panel's title bar carries nothing: every control lives in the composer.
+    fn agent_chat_actions(&self, _window: &mut Window, _cx: &mut Context<Self>) -> gpui::AnyElement {
+        div().into_any_element()
     }
 }
 
