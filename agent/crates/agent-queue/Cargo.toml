@@ -1,0 +1,23 @@
+[package]
+name = "agent-queue"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "ORRRCSVS Agent OS persistent message queue broker, 17 typed message schemas, 9 logical queues & anti-loop router"
+
+[dependencies]
+agent-bus = { path = "../agent-bus" }
+agent-storage = { path = "../agent-storage" }
+async-trait.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
