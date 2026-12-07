@@ -2,7 +2,7 @@
 
 mod apply_patch;
 mod code_intel;
-mod codebase_search;
+pub(crate) mod codebase_search;
 mod delete_file;
 mod echo;
 mod edit_file;

@@ -293,7 +293,17 @@ impl Workbench {
             let picks: Vec<(String, String)> = list
                 .iter()
                 .take(20)
-                .map(|meta| (meta.id.to_string(), format!("{} — {}", meta.label, meta.id)))
+                .map(|meta| {
+                    let git_tag = match (&meta.git_branch, &meta.git_head) {
+                        (Some(b), Some(h)) => format!(" [{b} @ {h}]"),
+                        (_, Some(h)) => format!(" [@ {h}]"),
+                        _ => String::new(),
+                    };
+                    (
+                        meta.id.to_string(),
+                        format!("{}{} ({} file{})", meta.label, git_tag, meta.files.len(), if meta.files.len() == 1 { "" } else { "s" }),
+                    )
+                })
                 .collect();
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -319,7 +329,7 @@ impl Workbench {
                     let Some(index) = handle.as_u64().map(|n| n as usize) else { return };
                     let Some((id, label)) = picks.get(index).cloned() else { return };
                     let Ok(id) = id.parse::<agent_core::CheckpointId>() else { return };
-                    match store.restore(&id).await {
+                    match store.restore_checked(&id, false).await {
                         Ok(_) => {
                             let _ = workbench.update(cx, |workbench, cx| {
                                 workbench.agent_chat.lines.push(ChatLine {

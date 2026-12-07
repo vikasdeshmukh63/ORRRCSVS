@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::diff::{DiffStats, diff_stats, unified_diff};
+use crate::diff::{DiffHunk, DiffStats, diff_hunks, diff_stats, select_hunk_text, unified_diff};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +117,81 @@ impl ChangeTracker {
         let files = self.lock();
         let entry = files.get(&path.replace('\\', "/"))?;
         Some(unified_diff(path, entry.before.as_deref().unwrap_or(""), entry.after.as_deref().unwrap_or(""), 3))
+    }
+
+    /// Raw `(before, after)` text snapshot for opening VSRustium's native `DiffEditor` / `MultiDiffEditor`.
+    pub fn snapshot(&self, path: &str) -> Option<(Option<String>, Option<String>)> {
+        let files = self.lock();
+        let entry = files.get(&path.replace('\\', "/"))?;
+        Some((entry.before.clone(), entry.after.clone()))
+    }
+
+    /// Structured diff hunks (`context = 3`) for per-hunk UI review (`B4`).
+    pub fn hunks(&self, path: &str) -> Vec<DiffHunk> {
+        let files = self.lock();
+        let Some(entry) = files.get(&path.replace('\\', "/")) else {
+            return Vec::new();
+        };
+        diff_hunks(entry.before.as_deref().unwrap_or(""), entry.after.as_deref().unwrap_or(""), 3)
+    }
+
+    /// Accept a single hunk (`hunk_index`) by advancing `before` to include that hunk's edits.
+    /// Returns `Ok(None)` when accepting this hunk leaves zero remaining unaccepted hunks for `path`.
+    pub fn accept_hunk(&self, path: &str, hunk_index: usize) -> Result<Option<ChangeSummary>, String> {
+        let key = path.replace('\\', "/");
+        let mut files = self.lock();
+        let entry = files.get_mut(&key).ok_or_else(|| format!("`{key}` has no pending agent change"))?;
+        let before_str = entry.before.as_deref().unwrap_or("");
+        let after_str = entry.after.as_deref().unwrap_or("");
+        let next_before = select_hunk_text(before_str, after_str, 3, hunk_index, true)
+            .ok_or_else(|| format!("hunk #{hunk_index} out of range for `{key}`"))?;
+        entry.before = if next_before.is_empty() && entry.before.is_none() && entry.after.is_none() {
+            None
+        } else {
+            Some(next_before)
+        };
+        if entry.before.as_deref().unwrap_or("") == entry.after.as_deref().unwrap_or("") {
+            files.remove(&key);
+            Ok(None)
+        } else {
+            Ok(Some(entry.summary(&key)))
+        }
+    }
+
+    /// Revert a single hunk (`hunk_index`) on disk and in `after` while preserving all other hunks in `path`.
+    pub fn revert_hunk(&self, workspace_root: &Path, path: &str, hunk_index: usize) -> Result<Option<ChangeSummary>, String> {
+        let key = path.replace('\\', "/");
+        let mut files = self.lock();
+        let entry = files.get(&key).cloned().ok_or_else(|| format!("`{key}` has no pending agent change"))?;
+        let target = workspace_root.join(&key);
+        let current = read_if_exists(&target)?;
+        if current != entry.after {
+            return Err(format!("`{key}` was edited outside the agent; undo hunk refused to avoid losing edits"));
+        }
+        let before_str = entry.before.as_deref().unwrap_or("");
+        let after_str = entry.after.as_deref().unwrap_or("");
+        let next_after = select_hunk_text(before_str, after_str, 3, hunk_index, false)
+            .ok_or_else(|| format!("hunk #{hunk_index} out of range for `{key}`"))?;
+
+        if next_after.is_empty() && entry.before.is_none() {
+            let _ = std::fs::remove_file(&target);
+            files.remove(&key);
+            return Ok(None);
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+        }
+        std::fs::write(&target, &next_after).map_err(|e| format!("cannot write `{key}`: {e}"))?;
+
+        if next_after == before_str {
+            files.remove(&key);
+            Ok(None)
+        } else {
+            let updated = Entry { before: entry.before, after: Some(next_after) };
+            let summary = updated.summary(&key);
+            files.insert(key, updated);
+            Ok(Some(summary))
+        }
     }
 
     /// Accept the change: the file leaves the list and later edits diff from its current text.

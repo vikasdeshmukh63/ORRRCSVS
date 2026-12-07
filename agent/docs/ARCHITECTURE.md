@@ -52,9 +52,13 @@ Write paths are resolved without touching the disk and must stay inside the work
 
 `context_usage::measure` splits a request into System prompt, Tool definitions (or the text protocol), Rules (`## Project instructions` sections), Attached files (the `# Attached context` appendix) and Conversation, at about four characters a token, against `LoopConfig::context_window` (`AgentSettings::effective_context_window`: the setting, or 32K for Ollama, 200K for Anthropic, 128K otherwise). The loop sends it as `AgentEvent::ContextUsage` before every request; the chat's Context Usage popover shows the last one, or an estimate from the system prompt and tool schemas before the first message.
 
-### Change tracking
+### Change tracking & Per-Hunk / Native Diff Review (Phase 4)
 
-`ChangeTracker` is a shared handle on the files the agent wrote: the text before its first edit and the text now. It gives the net change per file (`list`), a unified diff (`diff`), `keep` (accept, drop from the list) and `undo` (restore the original; refuses when the file no longer holds what the agent wrote, unless forced). `diff` is a small in-crate line diff, so the overlay adds no dependency to `native/Cargo.lock`.
+`ChangeTracker` is a shared handle on the files the agent wrote: the baseline text before its first edit (`before`) and the text now (`after`). Beyond whole-file `keep` and `undo`, `ChangeTracker::hunks` splits each modified file into individual `DiffHunk`s (`diff::diff_hunks`), while `accept_hunk` advances the baseline by a single hunk and `revert_hunk` selectively undoes one hunk on disk while keeping sibling hunks intact. In the Workbench (`agent_chat_changes.rs`), `Diff` opens VSRustium's native side-by-side `DiffEditor` against an `orca-agent-orig` virtual `TextDocument`, `Review all` / `/diff` opens VSRustium's native `MultiDiffEditor` across all pending agent edits, and `Hunks` expands inline `Keep hunk` / `Undo hunk` controls. `diff` is a pure in-crate LCS line/hunk engine, so the overlay adds zero dependencies to `native/Cargo.lock`.
+
+### Codebase Intelligence Indexer & Wave Checkpoints (Phase 4)
+
+`WorkspaceIndex` (`agent-core::indexer`) maintains an incremental `(mtime_secs, size)`-tracked symbol and chunk index at `.orca/index/workspace-index.json`, honoring `.gitignore` and `.orcaignore` (`IgnoreMatcher`), splitting source files along top-level Rust/TS/Python/Go declarations (`chunk_source_file`), and scoring `codebase_search` queries with BM25 lexical rarity, camelCase/snake_case sub-token overlap, symbol-definition boosts, and `graphify-out/graph.json` 1-hop neighbor boosts. `CheckpointStore` (`agent-core::checkpoint`) automatically snapshots a Git-aware wave (`git_head`, `git_branch`, `post_hashes`) before the first write of each turn (`record_wave_before_sync` / `seal_wave_sync`) and verifies FNV-1a post-wave hashes during `restore_checked` so manual user edits made after an agent run are never clobbered silently.
 
 ### Providers
 
@@ -62,7 +66,7 @@ Write paths are resolved without touching the disk and must stay inside the work
 
 ### Context, settings, sessions
 
-- `ContextAssembler` loads `AGENTS.md`, `AGENTS.overlay.md`, `ORRRCSVS.md`, and `.cursor/rules/*.mdc` into a system prompt under a char budget.
+- `ContextAssembler` assembles a priority-ordered prompt (`System/Mode` -> `Active File & Selection` -> `Live IDE Diagnostics & Terminal Tail` -> `Git branch/dirty snapshot` -> `CLAUDE.md`/`AGENTS*.md`/`ORRRCSVS.md` -> YAML-frontmatter `alwaysApply` & `globs`-filtered `.cursor/rules/*.mdc`), while `compact_messages_for_budget` automatically summarizes older middle turns when prompt tokens exceed `85%` of `context_window`.
 - `AgentSettings` holds provider, model, base URL, budgets, path policy, optional tool allowlist; non-secret config loads/saves as `<userHome>/orca-agent.json`.
 - `ThreadStore::with_disk(root)` persists sessions as `<id>.json`.
 

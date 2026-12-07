@@ -34,7 +34,7 @@ const STOP_WORDS: &[&str] = &[
 pub struct CodebaseSearchTool;
 
 /// The query's words, lowercase, with identifiers split: `renderTitle` gives `render`, `title` and `rendertitle`.
-pub(super) fn query_terms(query: &str) -> Vec<String> {
+pub fn query_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut push = |term: String| {
         if term.len() >= 3 && !STOP_WORDS.contains(&term.as_str()) && !terms.contains(&term) {
@@ -110,8 +110,25 @@ impl Tool for CodebaseSearchTool {
             starts.push(cx.workspace_root.clone());
         }
         let root = cx.workspace_root.canonicalize().unwrap_or_else(|_| cx.workspace_root.clone());
+        let dir_prefixes: Vec<String> = args
+            .target_directories
+            .iter()
+            .map(|d| d.trim().trim_matches(['*', '/']).replace('\\', "/"))
+            .filter(|d| !d.is_empty())
+            .collect();
 
-        let found = tokio::task::spawn_blocking(move || rank(&root, &starts, &terms)).await.map_err(|error| ToolError::Message(error.to_string()))?;
+        let query = args.query.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let idx = crate::indexer::WorkspaceIndex::load_or_update(&root, &starts, false);
+            let hits = idx.search(&root, &query, &dir_prefixes, RESULTS);
+            if !hits.is_empty() {
+                hits
+            } else {
+                rank(&root, &starts, &terms)
+            }
+        })
+        .await
+        .map_err(|error| ToolError::Message(error.to_string()))?;
         if found.is_empty() {
             return Ok(ToolOutcome::ok(format!("nothing found for `{}`; try other words or grep_search", args.query)));
         }

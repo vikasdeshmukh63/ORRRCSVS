@@ -9,10 +9,26 @@
 
 use agent_core::{ChangeKind, Decision};
 use gpui::{Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Rgba, SharedString, Styled, Window, div, prelude::FluentBuilder, px};
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::agent_chat::ChatLine;
+use crate::diff_editor::Side;
+use crate::editor::{TextDocument, uri_value};
 use crate::notifications::{Notification, Severity};
+
+pub(crate) const REVIEW_AGENT_DIFF_COMMAND: &str = "orr.workbench.action.reviewAgentChangesInDiff";
+const AGENT_ORIG_SCHEME: &str = "orca-agent-orig";
+const AGENT_AFTER_SCHEME: &str = "orca-agent-after";
+
+fn hash_str(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in s.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
 
 /// One file write, as shown in the transcript.
 #[derive(Clone, Debug)]
@@ -74,6 +90,7 @@ impl Workbench {
         let (added, removed) = self.diff_colors();
         let border = self.color("input.border");
         let path = card.path.to_string();
+        let diff_path = path.clone();
 
         let mut rows = Vec::new();
         let total = card.diff.lines().skip(2).count();
@@ -125,6 +142,12 @@ impl Workbench {
                     .child(div().text_size(px(11.)).text_color(muted).child(card.kind.label()))
                     .child(div().text_size(px(11.)).text_color(added).child(format!("+{}", card.added)))
                     .child(div().text_size(px(11.)).text_color(removed).child(format!("-{}", card.removed)))
+                    .child(self.agent_mini_button(
+                        format!("agent-card-diff-{}", card.path),
+                        "Diff",
+                        move |workbench, window, cx| workbench.agent_open_diff(diff_path.clone(), window, cx),
+                        cx,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |workbench, _: &MouseDownEvent, window, cx| workbench.agent_open_change(path.clone(), window, cx)),
@@ -146,37 +169,147 @@ impl Workbench {
 
         let mut rows = Vec::new();
         for change in list.iter().take(MAX_LISTED_FILES) {
-            let (open_path, keep_path, undo_path) = (change.path.clone(), change.path.clone(), change.path.clone());
-            rows.push(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("agent-change-{}", change.path)))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .cursor_pointer()
-                            .hover(|style| style.text_color(self.color("textLink.foreground")))
-                            .child(SharedString::from(change.path.clone()))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |workbench, _: &MouseDownEvent, window, cx| workbench.agent_open_change(open_path.clone(), window, cx)),
-                            ),
-                    )
-                    .child(div().text_size(px(11.)).text_color(muted).child(change.kind.label()))
-                    .child(div().text_size(px(11.)).text_color(added).child(format!("+{}", change.added)))
-                    .child(div().text_size(px(11.)).text_color(removed).child(format!("-{}", change.removed)))
-                    .child(self.agent_mini_button(format!("agent-undo-{}", change.path), "Undo", move |workbench, _, cx| workbench.agent_undo_change(&undo_path, cx), cx))
-                    .child(self.agent_mini_button(format!("agent-keep-{}", change.path), "Keep", move |workbench, _, cx| workbench.agent_keep_change(&keep_path, cx), cx))
-                    .into_any_element(),
+            let (open_path, diff_path, hunk_toggle_path, keep_path, undo_path) = (
+                change.path.clone(),
+                change.path.clone(),
+                change.path.clone(),
+                change.path.clone(),
+                change.path.clone(),
             );
+            let hunks = self.agent_chat.changes.hunks(&change.path);
+            let hunk_count = hunks.len();
+            let expanded = self.agent_chat.expanded_hunk_files.contains(&change.path);
+
+            let mut file_row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-change-{}", change.path)))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(11.))
+                        .text_color(fg)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(self.color("textLink.foreground")))
+                        .child(SharedString::from(change.path.clone()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |workbench, _: &MouseDownEvent, window, cx| workbench.agent_open_change(open_path.clone(), window, cx)),
+                        ),
+                )
+                .child(div().text_size(px(10.5)).text_color(muted).child(change.kind.label()))
+                .child(div().text_size(px(10.5)).text_color(added).child(format!("+{}", change.added)))
+                .child(div().text_size(px(10.5)).text_color(removed).child(format!("-{}", change.removed)))
+                .child(self.agent_mini_button(
+                    format!("agent-diff-{}", change.path),
+                    "Diff",
+                    move |workbench, window, cx| workbench.agent_open_diff(diff_path.clone(), window, cx),
+                    cx,
+                ));
+            if hunk_count > 0 {
+                file_row = file_row.child(self.agent_mini_button(
+                    format!("agent-hunks-btn-{}", change.path),
+                    if expanded { "Hide hunks" } else { "Hunks" },
+                    move |workbench, _, cx| {
+                        if !workbench.agent_chat.expanded_hunk_files.remove(&hunk_toggle_path) {
+                            workbench.agent_chat.expanded_hunk_files.insert(hunk_toggle_path.clone());
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ));
+            }
+            file_row = file_row
+                .child(self.agent_mini_button(format!("agent-undo-{}", change.path), "Undo", move |workbench, _, cx| workbench.agent_undo_change(&undo_path, cx), cx))
+                .child(self.agent_mini_button(format!("agent-keep-{}", change.path), "Keep", move |workbench, _, cx| workbench.agent_keep_change(&keep_path, cx), cx));
+
+            rows.push(file_row.into_any_element());
+
+            if expanded && !hunks.is_empty() {
+                let mut hunk_rows = Vec::new();
+                for hunk in hunks {
+                    let h_idx = hunk.index;
+                    let keep_h_path = change.path.clone();
+                    let undo_h_path = change.path.clone();
+                    let preview_lines: Vec<_> = hunk
+                        .lines
+                        .iter()
+                        .take(8)
+                        .map(|l| {
+                            let c = match l.chars().next() {
+                                Some('+') => added,
+                                Some('-') => removed,
+                                _ => muted,
+                            };
+                            div()
+                                .w_full()
+                                .px(px(6.))
+                                .text_size(px(10.5))
+                                .font_family("Consolas")
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_color(c)
+                                .child(SharedString::from(l.clone()))
+                                .into_any_element()
+                        })
+                        .collect();
+                    hunk_rows.push(
+                        div()
+                            .w_full()
+                            .ml(px(8.))
+                            .my(px(2.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(Rgba { a: 0.45, ..self.color("input.border") })
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px(px(6.))
+                                    .py(px(3.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_family("Consolas")
+                                            .text_color(muted)
+                                            .child(format!("Hunk #{} · {} (+{} -{})", h_idx + 1, hunk.header, hunk.added, hunk.removed)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .child(self.agent_mini_button(
+                                                format!("agent-hunk-undo-{}-{h_idx}", change.path),
+                                                "Undo hunk",
+                                                move |workbench, _, cx| workbench.agent_revert_hunk(&undo_h_path, h_idx, cx),
+                                                cx,
+                                            ))
+                                            .child(self.agent_mini_button(
+                                                format!("agent-hunk-keep-{}-{h_idx}", change.path),
+                                                "Keep hunk",
+                                                move |workbench, _, cx| workbench.agent_accept_hunk(&keep_h_path, h_idx, cx),
+                                                cx,
+                                            )),
+                                    ),
+                            )
+                            .children(preview_lines)
+                            .into_any_element(),
+                    );
+                }
+                rows.extend(hunk_rows);
+            }
         }
         if list.len() > MAX_LISTED_FILES {
             rows.push(div().text_size(px(11.)).text_color(muted).child(format!("+{} more", list.len() - MAX_LISTED_FILES)).into_any_element());
@@ -201,10 +334,16 @@ impl Workbench {
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(5.))
                         .child(div().flex_1().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(heading))
                         .child(div().text_size(px(11.)).text_color(added).child(format!("+{total_added}")))
                         .child(div().text_size(px(11.)).text_color(removed).child(format!("-{total_removed}")))
+                        .child(self.agent_mini_button(
+                            "agent-review-multi-diff",
+                            "Review all",
+                            |workbench, window, cx| workbench.agent_open_multi_diff(window, cx),
+                            cx,
+                        ))
                         .child(self.agent_mini_button("agent-undo-all", "Undo all", |workbench, _, cx| workbench.agent_undo_all(cx), cx))
                         .child(self.agent_mini_button("agent-keep-all", "Keep all", |workbench, _, cx| workbench.agent_keep_all(cx), cx)),
                 )
@@ -356,5 +495,141 @@ impl Workbench {
         }
         self.agent_refresh_changes();
         cx.notify();
+    }
+
+    pub(super) fn agent_accept_hunk(&mut self, relative: &str, hunk_index: usize, cx: &mut Context<Self>) {
+        match self.agent_chat.changes.accept_hunk(relative, hunk_index) {
+            Ok(None) => {
+                self.agent_chat.expanded_hunk_files.remove(relative);
+            }
+            Ok(Some(_)) => {}
+            Err(message) => self.notify_error(message),
+        }
+        self.agent_refresh_changes();
+        cx.notify();
+    }
+
+    pub(super) fn agent_revert_hunk(&mut self, relative: &str, hunk_index: usize, cx: &mut Context<Self>) {
+        let Some(root) = self.agent_workspace_root() else { return };
+        match self.agent_chat.changes.revert_hunk(&root, relative, hunk_index) {
+            Ok(None) => {
+                self.agent_chat.expanded_hunk_files.remove(relative);
+                self.agent_chat.lines.push(ChatLine {
+                    role: "system".into(),
+                    text: format!("Reverted hunk #{} in `{relative}` (all changes reverted).", hunk_index + 1).into(),
+                    ..Default::default()
+                });
+            }
+            Ok(Some(_)) => {
+                self.agent_chat.lines.push(ChatLine {
+                    role: "system".into(),
+                    text: format!("Reverted hunk #{} in `{relative}`.", hunk_index + 1).into(),
+                    ..Default::default()
+                });
+            }
+            Err(message) => self.notify_error(message),
+        }
+        self.agent_refresh_changes();
+        cx.notify();
+    }
+
+    /// Ensures `(original_side, modified_side)` text models exist in `self.editors` for native `DiffEditor` / `MultiDiffEditor`.
+    fn prepare_agent_diff_sides(&mut self, relative: &str, cx: &mut Context<Self>) -> Option<(Side, Side)> {
+        let root = self.agent_workspace_root()?;
+        let (before, after) = self.agent_chat.changes.snapshot(relative).or_else(|| {
+            let disk = std::fs::read_to_string(root.join(relative)).ok();
+            disk.map(|d| (Some(d.clone()), Some(d)))
+        })?;
+        let before_text = before.unwrap_or_default();
+        let orig_vpath = std::path::PathBuf::from(format!("/{:016x}/{relative}", hash_str(&before_text)));
+        if self.editors.model(AGENT_ORIG_SCHEME, &orig_vpath).is_none() {
+            let doc = TextDocument::from_text(
+                AGENT_ORIG_SCHEME,
+                &orig_vpath,
+                &before_text,
+                "utf8".into(),
+                None,
+                &self.languages,
+                &self.settings.lock().unwrap(),
+            );
+            self.editors.open_model(doc);
+        }
+        let orig_side = Side {
+            scheme: AGENT_ORIG_SCHEME.into(),
+            path: orig_vpath,
+        };
+
+        let disk_path = root.join(relative);
+        let mod_side = if disk_path.is_file() {
+            let file_uri = uri_value("file", &disk_path);
+            if self.editors.model("file", &disk_path).is_none() {
+                let _ = self.try_open_document(&file_uri, &Value::Null, &Value::Null, false, cx);
+            }
+            Side {
+                scheme: "file".into(),
+                path: disk_path,
+            }
+        } else {
+            let after_text = after.unwrap_or_default();
+            let after_vpath = std::path::PathBuf::from(format!("/{:016x}/{relative}", hash_str(&after_text)));
+            if self.editors.model(AGENT_AFTER_SCHEME, &after_vpath).is_none() {
+                let doc = TextDocument::from_text(
+                    AGENT_AFTER_SCHEME,
+                    &after_vpath,
+                    &after_text,
+                    "utf8".into(),
+                    None,
+                    &self.languages,
+                    &self.settings.lock().unwrap(),
+                );
+                self.editors.open_model(doc);
+            }
+            Side {
+                scheme: AGENT_AFTER_SCHEME.into(),
+                path: after_vpath,
+            }
+        };
+        Some((orig_side, mod_side))
+    }
+
+    /// Opens a single agent-modified file in VSRustium's native side-by-side `DiffEditor`.
+    pub(super) fn agent_open_diff(&mut self, relative: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((orig_side, mod_side)) = self.prepare_agent_diff_sides(&relative, cx) else {
+            self.agent_open_change(relative, window, cx);
+            return;
+        };
+        let label = format!("{relative} (Orca Agent Diff)");
+        self.show_diff_editor(orig_side, mod_side, Some(label), None, &json!({ "pinned": false }), window, cx);
+        cx.notify();
+    }
+
+    /// Opens ALL pending agent-modified files together in VSRustium's native `MultiDiffEditor`.
+    pub(super) fn agent_open_multi_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.agent_chat.changes.list();
+        if list.is_empty() {
+            self.notify(Notification::new(Severity::Info, "No pending Orca Agent file changes to review."));
+            return;
+        }
+        let mut resources = Vec::with_capacity(list.len());
+        for item in &list {
+            if let Some((orig, modified)) = self.prepare_agent_diff_sides(&item.path, cx) {
+                resources.push(json!({
+                    "originalUri": uri_value(&orig.scheme, &orig.path),
+                    "modifiedUri": uri_value(&modified.scheme, &modified.path),
+                }));
+            }
+        }
+        if resources.is_empty() {
+            return;
+        }
+        let options = json!({
+            "multiDiffSourceUri": {
+                "scheme": "orca-agent-review",
+                "path": format!("/{}", self.agent_chat.session_id),
+            },
+            "title": format!("Orca Agent Review ({} file{})", resources.len(), if resources.len() == 1 { "" } else { "s" }),
+            "resources": resources,
+        });
+        drop(self.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx));
     }
 }

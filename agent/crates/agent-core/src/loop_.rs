@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, watch};
 use crate::apply::ProviderApply;
 use crate::approval::{ApprovalRequest, Approver, Decision, approval_summary, needs_approval};
 use crate::changes::{ChangeKind, ChangeTracker};
+use crate::checkpoint::{CheckpointId, CheckpointStore};
 use crate::context::mode_guide;
 use crate::context_usage::{ContextUsage, estimate_tokens, measure};
 use crate::error::{AgentError, AgentResult};
@@ -183,6 +184,64 @@ struct RunState {
     started_at: std::time::Instant,
     /// Optional structured trace sink.
     traces: Option<TraceStore>,
+    /// Consolidated Git-aware wave checkpoint ID created before the first file write in this turn.
+    wave_checkpoint: Option<CheckpointId>,
+    /// Short summary label used for the wave checkpoint.
+    wave_label: String,
+}
+
+/// Automatically summarizes older middle messages when `used > 85%` of `context_window` so multi-step loops never overflow.
+fn compact_messages_for_budget(messages: &mut Vec<Message>, tools: &[serde_json::Value], context_window: usize) -> bool {
+    if context_window == 0 || messages.len() <= 8 {
+        return false;
+    }
+    let usage = measure(messages, tools, context_window);
+    if (usage.used() as f64) <= (context_window as f64 * 0.85) {
+        return false;
+    }
+    let has_system = messages.first().is_some_and(|m| m.role == Role::System);
+    let start = usize::from(has_system);
+    // Keep at least the last 6 messages intact (recent assistant tool_calls + tool results + user turn).
+    let keep_tail = 6usize;
+    if messages.len() <= start + keep_tail + 1 {
+        return false;
+    }
+    let mut cut = messages.len() - keep_tail;
+    // Never slice right before a `Role::Tool` message whose `Role::Assistant` tool_calls would be separated.
+    while cut > start && messages.get(cut).is_some_and(|m| m.role == Role::Tool) {
+        cut -= 1;
+    }
+    if cut <= start + 1 {
+        return false;
+    }
+    let mut summary = String::from("[Auto-compacted earlier context to stay within model context window]\n");
+    for msg in &messages[start..cut] {
+        let tag = match msg.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+            Role::Tool => "Tool",
+            Role::System => continue,
+        };
+        let snippet: String = msg
+            .plain_text()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect();
+        if !snippet.is_empty() {
+            summary.push_str(&format!("- {tag}: {snippet}\n"));
+        }
+    }
+    let mut compacted = Vec::with_capacity(start + 1 + (messages.len() - cut));
+    if has_system {
+        compacted.push(messages[0].clone());
+    }
+    compacted.push(Message::text(Role::User, summary));
+    compacted.extend_from_slice(&messages[cut..]);
+    *messages = compacted;
+    true
 }
 
 /// Wait while `pause` holds `true`, returning `true` if `cancel` fired while paused.
@@ -306,6 +365,15 @@ impl AgentLoop {
             .config
             .record_traces
             .then(|| TraceStore::in_workspace(&self.config.workspace_root));
+        let wave_label = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(|m| {
+                let first: String = m.plain_text().lines().next().unwrap_or("Agent turn").trim().chars().take(56).collect();
+                if first.is_empty() { "Before agent wave".to_owned() } else { format!("Wave: {first}") }
+            })
+            .unwrap_or_else(|| "Before agent wave".to_owned());
         let mut state = RunState {
             approved_for_run: HashSet::new(),
             mentions: self.mentioned_files(&messages),
@@ -315,6 +383,8 @@ impl AgentLoop {
             metrics: UsageMetrics::default(),
             started_at: std::time::Instant::now(),
             traces,
+            wave_checkpoint: None,
+            wave_label,
         };
         // One context for the whole run, so the task list and `reapply`'s memory last from step to step.
         let cx = self.tool_context(&events);
@@ -341,6 +411,11 @@ impl AgentLoop {
             self.emit_state(think_state, Some(format!("Step {steps}")), &events, &state.traces);
 
             let tools = if tools_enabled { self.tools.definitions_for(mode) } else { Vec::new() };
+            if compact_messages_for_budget(&mut messages, &tools, self.config.context_window) {
+                let _ = events.send(AgentEvent::Notice {
+                    text: "Compacted older conversation turns automatically to stay within context window.".into(),
+                });
+            }
             let usage = measure(&messages, &tools, self.config.context_window);
             state.metrics.prompt_tokens += usage.used();
             let _ = events.send(AgentEvent::ContextUsage { usage });
@@ -795,6 +870,23 @@ impl AgentLoop {
         let arguments = self.resolve_arguments(call, &state.mentions);
 
         let mut call_cx = cx.clone();
+        if self.config.auto_checkpoint {
+            for key in ["target_file", "file_path", "path", "file", "source_path", "destination_path"] {
+                if let Some(rel) = arguments.get(key).and_then(serde_json::Value::as_str) {
+                    if matches!(
+                        call.name.as_str(),
+                        "edit_file" | "search_replace" | "reapply" | "write_file" | "apply_patch" | "delete_file" | "move_file"
+                    ) {
+                        let store = CheckpointStore::in_workspace(&self.config.workspace_root);
+                        state.wave_checkpoint = store.record_wave_before_sync(
+                            state.wave_checkpoint,
+                            &state.wave_label,
+                            rel,
+                        );
+                    }
+                }
+            }
+        }
         if needs_approval(&call.name) && !call_cx.terminal_approved {
             if state.approved_for_run.contains(&call.name) {
                 call_cx.terminal_approved = true;
@@ -841,6 +933,9 @@ impl AgentLoop {
         state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
     ) -> LoopOutcome {
+        if let Some(wave_id) = &state.wave_checkpoint {
+            CheckpointStore::in_workspace(&self.config.workspace_root).seal_wave_sync(wave_id);
+        }
         state.metrics.duration_ms = state.started_at.elapsed().as_millis() as u64;
         state.metrics.total_tokens = state.metrics.prompt_tokens + state.metrics.completion_tokens;
         state.metrics.estimated_cost_usd = estimate_cost_usd(

@@ -3,13 +3,29 @@
 //! Prefix and suffix are trimmed, the middle is solved with an LCS table; a middle too large for the table
 //! degrades to "delete all, insert all", which is still a correct (if coarse) diff.
 
+use serde::{Deserialize, Serialize};
+
 /// Largest `old_lines * new_lines` the LCS table is built for.
 const MAX_TABLE_CELLS: usize = 4_000_000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffStats {
     pub added: usize,
     pub removed: usize,
+}
+
+/// One contiguous diff hunk between `before` and `after`, used for per-hunk inspection, Keep Hunk, and Undo Hunk (B4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffHunk {
+    pub index: usize,
+    pub header: String,
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +178,135 @@ fn push_line(output: &mut String, marker: char, line: &str) {
     output.push('\n');
 }
 
+fn hunk_ranges(ops: &[Op], context: usize) -> Vec<(usize, usize)> {
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| !matches!(op, Op::Equal(..)))
+        .map(|(index, _)| index)
+        .collect();
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    while cursor < changed.len() {
+        let start = changed[cursor].saturating_sub(context);
+        let mut end = (changed[cursor] + context + 1).min(ops.len());
+        cursor += 1;
+        while cursor < changed.len() && changed[cursor].saturating_sub(context) <= end {
+            end = (changed[cursor] + context + 1).min(ops.len());
+            cursor += 1;
+        }
+        ranges.push((start.min(end), end));
+    }
+    ranges
+}
+
+/// Structured list of unified diff hunks between `before` and `after`.
+pub fn diff_hunks(before: &str, after: &str, context: usize) -> Vec<DiffHunk> {
+    if before == after {
+        return Vec::new();
+    }
+    let (old, new) = (lines_of(before), lines_of(after));
+    let ops = diff_ops(&old, &new);
+    let ranges = hunk_ranges(&ops, context);
+    ranges
+        .into_iter()
+        .enumerate()
+        .map(|(index, (start, end))| {
+            let slice = &ops[start..end];
+            let old_start = slice.iter().find_map(|op| match op {
+                Op::Equal(old_idx, _) | Op::Delete(old_idx) => Some(*old_idx),
+                Op::Insert(_) => None,
+            });
+            let new_start = slice.iter().find_map(|op| match op {
+                Op::Equal(_, new_idx) | Op::Insert(new_idx) => Some(*new_idx),
+                Op::Delete(_) => None,
+            });
+            let old_count = slice.iter().filter(|op| !matches!(op, Op::Insert(_))).count();
+            let new_count = slice.iter().filter(|op| !matches!(op, Op::Delete(_))).count();
+            let old_from = old_start.map_or(preceding(&ops[..start], true), |i| i + 1);
+            let new_from = new_start.map_or(preceding(&ops[..start], false), |i| i + 1);
+            let header = format!("@@ -{old_from},{old_count} +{new_from},{new_count} @@");
+            let mut added = 0;
+            let mut removed = 0;
+            let mut lines = Vec::with_capacity(slice.len());
+            for op in slice {
+                match *op {
+                    Op::Equal(old_idx, _) => lines.push(format!(" {}", old[old_idx])),
+                    Op::Delete(old_idx) => {
+                        removed += 1;
+                        lines.push(format!("-{}", old[old_idx]));
+                    }
+                    Op::Insert(new_idx) => {
+                        added += 1;
+                        lines.push(format!("+{}", new[new_idx]));
+                    }
+                }
+            }
+            DiffHunk {
+                index,
+                header,
+                old_start: old_from,
+                old_count,
+                new_start: new_from,
+                new_count,
+                added,
+                removed,
+                lines,
+            }
+        })
+        .collect()
+}
+
+/// Reconstructs text by applying ONLY `target_hunk` onto `before` (if `accept == true`)
+/// or reverting ONLY `target_hunk` from `after` back to `before` (if `accept == false`).
+pub fn select_hunk_text(before: &str, after: &str, context: usize, target_hunk: usize, accept: bool) -> Option<String> {
+    if before == after {
+        return None;
+    }
+    let (old, new) = (lines_of(before), lines_of(after));
+    let ops = diff_ops(&old, &new);
+    let ranges = hunk_ranges(&ops, context);
+    if target_hunk >= ranges.len() {
+        return None;
+    }
+    let (h_start, h_end) = ranges[target_hunk];
+    let mut out_lines: Vec<&str> = Vec::new();
+    for (op_idx, op) in ops.iter().enumerate() {
+        let in_target = op_idx >= h_start && op_idx < h_end;
+        let take_new = if accept { in_target } else { !in_target };
+        match *op {
+            Op::Equal(old_idx, _) => out_lines.push(old[old_idx]),
+            Op::Delete(old_idx) => {
+                if !take_new {
+                    out_lines.push(old[old_idx]);
+                }
+            }
+            Op::Insert(new_idx) => {
+                if take_new {
+                    out_lines.push(new[new_idx]);
+                }
+            }
+        }
+    }
+    let reference = if accept {
+        if !after.is_empty() { after } else { before }
+    } else if !before.is_empty() {
+        before
+    } else {
+        after
+    };
+    let eol = if reference.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing = reference.ends_with('\n') || reference.is_empty();
+    if out_lines.is_empty() {
+        return Some(String::new());
+    }
+    let mut joined = out_lines.join(eol);
+    if trailing {
+        joined.push_str(eol);
+    }
+    Some(joined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +352,25 @@ mod tests {
     fn new_file_diff_is_all_additions() {
         let diff = unified_diff("new.txt", "", "a\nb\n", 3);
         assert!(diff.contains("@@ -0,0 +1,2 @@\n+a\n+b\n"), "{diff}");
+    }
+
+    #[test]
+    fn per_hunk_accept_and_revert_isolate_individual_hunks() {
+        let before: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        let after = before
+            .replace("line 2\n", "LINE TWO\n")
+            .replace("line 19\n", "LINE NINETEEN\n");
+        let hunks = diff_hunks(&before, &after, 1);
+        assert_eq!(hunks.len(), 2);
+
+        // Accept only hunk 0 into baseline: hunk 0 becomes LINE TWO, hunk 1 stays line 19.
+        let baseline_after_accept = select_hunk_text(&before, &after, 1, 0, true).unwrap();
+        assert!(baseline_after_accept.contains("LINE TWO\n"));
+        assert!(baseline_after_accept.contains("line 19\n"));
+
+        // Revert only hunk 0 from `after`: hunk 0 goes back to line 2, hunk 1 keeps LINE NINETEEN!
+        let disk_after_revert = select_hunk_text(&before, &after, 1, 0, false).unwrap();
+        assert!(disk_after_revert.contains("line 2\n"));
+        assert!(disk_after_revert.contains("LINE NINETEEN\n"));
     }
 }

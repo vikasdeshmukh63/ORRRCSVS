@@ -1076,6 +1076,29 @@ impl Workbench {
         };
 
         let mut header_actions = div().flex().items_center().gap(px(6.));
+        if sid == self.agent_chat.session_id && !self.agent_chat.change_list.is_empty() {
+            header_actions = header_actions.child(
+                div()
+                    .id("cc-review-multi-diff")
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(Rgba { a: 0.55, ..border })
+                    .text_size(px(11.5))
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(self.color("list.hoverBackground")))
+                    .child("Review Multi-Diff")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            workbench.agent_open_multi_diff(window, cx);
+                        }),
+                    ),
+            );
+        }
         header_actions = header_actions.child(
             div()
                 .id("cc-open-in-chat")

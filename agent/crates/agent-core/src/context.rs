@@ -32,6 +32,10 @@ pub struct TurnHints {
     pub active_file: Option<String>,
     pub selection_path: Option<String>,
     pub selection_text: Option<String>,
+    /// Live IDE diagnostics (`ERROR` / `WARNING`) formatted for priority context injection.
+    pub diagnostics_summary: Option<String>,
+    /// Recent integrated terminal output lines when relevant.
+    pub terminal_tail: Option<String>,
     /// The chat mode, so the prompt can say what the agent may do.
     pub mode: Option<AgentMode>,
 }
@@ -63,12 +67,20 @@ impl ContextAssembler {
         let mut sources = Vec::new();
         let mut truncated = false;
 
+        let focus_paths: Vec<String> = hints
+            .active_file
+            .iter()
+            .chain(hints.selection_path.iter())
+            .chain(hints.open_files.iter().take(6))
+            .cloned()
+            .collect();
+
         for path in self.rule_candidates().await {
             if body.len() >= self.char_budget {
                 truncated = true;
                 break;
             }
-            let Ok(text) = fs::read_to_string(&path).await else {
+            let Ok(raw_text) = fs::read_to_string(&path).await else {
                 continue;
             };
             let rel = path
@@ -77,6 +89,10 @@ impl ContextAssembler {
                 .display()
                 .to_string()
                 .replace('\\', "/");
+            // Support `.cursor/rules/*.mdc` frontmatter (`alwaysApply` + `globs`): skip path-scoped rules that don't match open/active files.
+            let Some(text) = filter_mdc_rule(&rel, &raw_text, &focus_paths) else {
+                continue;
+            };
             let header = format!("## Project instructions: {rel}\n");
             let remaining = self.char_budget.saturating_sub(body.len() + header.len());
             if remaining == 0 {
@@ -87,7 +103,7 @@ impl ContextAssembler {
                 truncated = true;
                 &text[..remaining]
             } else {
-                &text
+                text
             };
             body.push_str(&header);
             body.push_str(slice);
@@ -178,9 +194,74 @@ impl ContextAssembler {
                 block.push_str(&format!("- Current selection in `{path}`:\n```\n{clipped}\n```\n"));
             }
         }
+        if let Some(diags) = hints.diagnostics_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            let clipped: String = diags.chars().take(1_600).collect();
+            block.push_str(&format!("- Active IDE Diagnostics:\n{clipped}\n"));
+        }
+        if let Some(term) = hints.terminal_tail.as_deref().filter(|s| !s.trim().is_empty()) {
+            let clipped: String = term.chars().take(1_200).collect();
+            block.push_str(&format!("- Recent Terminal Output:\n```\n{clipped}\n```\n"));
+        }
         block.push('\n');
         block
     }
+}
+
+/// Parses optional YAML frontmatter (`--- ... ---`) in `.mdc` rule files:
+/// - Non-`.mdc` files or `.mdc` files without frontmatter are always included.
+/// - `alwaysApply: true` includes the rule body unconditionally.
+/// - `globs: ...` includes the rule body when at least one `focus_paths` entry matches a glob suffix/prefix (or when no focus files exist yet and `globs` is absent).
+fn filter_mdc_rule<'a>(rel_path: &str, raw: &'a str, focus_paths: &[String]) -> Option<&'a str> {
+    if !rel_path.ends_with(".mdc") {
+        return Some(raw);
+    }
+    let trimmed = raw.trim_start();
+    let Some(after_open) = trimmed.strip_prefix("---") else {
+        return Some(raw);
+    };
+    let Some((frontmatter, body)) = after_open.split_once("\n---") else {
+        return Some(raw);
+    };
+    let body = body.trim_start_matches(['\r', '\n']);
+    let mut always_apply: Option<bool> = None;
+    let mut globs: Vec<String> = Vec::new();
+    for line in frontmatter.lines() {
+        let l = line.trim();
+        if let Some(val) = l.strip_prefix("alwaysApply:") {
+            always_apply = Some(val.trim().eq_ignore_ascii_case("true"));
+        } else if let Some(val) = l.strip_prefix("globs:") {
+            let raw_globs = val.trim().trim_matches(['[', ']', '"', '\'']);
+            for part in raw_globs.split(',') {
+                let g = part.trim().trim_matches(['"', '\'']);
+                if !g.is_empty() {
+                    globs.push(g.to_owned());
+                }
+            }
+        }
+    }
+    if always_apply == Some(true) || (always_apply.is_none() && globs.is_empty()) {
+        return Some(body);
+    }
+    if !globs.is_empty() {
+        let matched = focus_paths.iter().any(|fp| globs.iter().any(|g| simple_glob_matches(g, fp)));
+        return matched.then_some(body);
+    }
+    None
+}
+
+fn simple_glob_matches(glob: &str, path: &str) -> bool {
+    let g = glob.trim().replace('\\', "/");
+    let p = path.replace('\\', "/");
+    if g == "*" || g == "**/*" {
+        return true;
+    }
+    if let Some(ext) = g.strip_prefix("**/*.").or_else(|| g.strip_prefix("*.")) {
+        return p.ends_with(&format!(".{ext}"));
+    }
+    if let Some(prefix) = g.strip_suffix("/**") {
+        return p == prefix || p.starts_with(&format!("{prefix}/"));
+    }
+    p.contains(g.trim_matches('*'))
 }
 
 fn system_preamble(mode: Option<AgentMode>, root: &Path) -> String {

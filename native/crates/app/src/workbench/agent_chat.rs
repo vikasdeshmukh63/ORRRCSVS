@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
 use super::Workbench;
-use super::agent_chat_changes::EditCard;
+use super::agent_chat_changes::{EditCard, REVIEW_AGENT_DIFF_COMMAND};
 use super::agent_chat_md;
 use super::agent_chat_usage;
 use super::agent_command_center::{
@@ -114,6 +114,7 @@ const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec { cmd: "/bg", description: "Delegate prompt to an isolated Background Agent (/bg <task>)" },
     SlashCommandSpec { cmd: "/compact", description: "Summarize older turns to reclaim context window budget" },
     SlashCommandSpec { cmd: "/review", description: "Audit git diff & workspace changes in Ask Mode" },
+    SlashCommandSpec { cmd: "/diff", description: "Open all pending agent edits in the native Multi-Diff Editor" },
     SlashCommandSpec { cmd: "/fix", description: "Inspect & fix active workspace diagnostics in Debug Mode" },
     SlashCommandSpec { cmd: "/center", description: "Open the full Agent Command Center tab" },
     SlashCommandSpec { cmd: "/history", description: "Open Agent History & Specialist Library in the left sidebar" },
@@ -157,6 +158,7 @@ pub(crate) struct AgentChat {
     pub presets: Vec<AgentPreset>,
     pub timeline: Vec<TimelineEntry>,
     pub expanded_tools: HashSet<String>,
+    pub expanded_hunk_files: HashSet<String>,
     pub lines: Vec<ChatLine>,
     pub mode: AgentChatMode,
     /// When true, use the offline mock provider (explicit settings toggle only).
@@ -227,6 +229,7 @@ impl AgentChat {
             presets: builtin_presets(),
             timeline: Vec::new(),
             expanded_tools: HashSet::new(),
+            expanded_hunk_files: HashSet::new(),
             lines: Vec::new(),
             mode: AgentChatMode::Agent,
             use_mock: false,
@@ -494,6 +497,10 @@ impl Workbench {
             workbench.toggle_agent_context_usage(window, cx);
             Outcome::done()
         });
+        self.commands.register(REVIEW_AGENT_DIFF_COMMAND, |workbench, _, window, cx| {
+            workbench.agent_open_multi_diff(window, cx);
+            Outcome::done()
+        });
         self.commands.register("orr.workbench.action.stopAgent", |workbench, _, _, cx| {
             workbench.agent_stop(cx);
             Outcome::done()
@@ -521,6 +528,7 @@ impl Workbench {
             new_agent_task_palette_item(),
             new_background_agent_palette_item(),
             attach_image_palette_item(),
+            review_multi_diff_palette_item(),
             cycle_mode_palette_item(),
             agent_settings_palette_item(),
             context_usage_palette_item(),
@@ -862,6 +870,12 @@ impl Workbench {
                 self.execute_command(super::agent_command_center::REVIEW_CHANGES_COMMAND, Vec::new(), window, cx);
                 true
             }
+            "/diff" => {
+                self.agent_chat.input.set_value(String::new());
+                self.agent_chat.slash = None;
+                self.agent_open_multi_diff(window, cx);
+                true
+            }
             "/fix" => {
                 self.agent_chat.input.set_value(String::new());
                 self.agent_chat.slash = None;
@@ -967,7 +981,7 @@ impl Workbench {
     fn accept_slash_suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(slash) = self.agent_chat.slash.clone() else { return };
         let Some(spec) = slash.items.get(slash.selected).copied() else { return };
-        if matches!(spec.cmd, "/new" | "/compact" | "/review" | "/fix" | "/center" | "/history" | "/clear") {
+        if matches!(spec.cmd, "/new" | "/compact" | "/review" | "/diff" | "/fix" | "/center" | "/history" | "/clear") {
             let cmd = spec.cmd;
             self.agent_chat.slash = None;
             let _ = self.try_handle_slash_command(cmd, window, cx);
@@ -1129,6 +1143,37 @@ impl Workbench {
                     hints.selection_text = Some(editor_ctx.selected_text.clone());
                 }
             }
+        } else if let Some(editor_ctx) = self.agent_editor_context() {
+            hints.active_file = Some(editor_ctx.relative);
+        }
+        let diag_markers = self.diagnostics.service.read(MarkerReadOptions {
+            severities: Some(ERROR | WARNING),
+            take: Some(10),
+            ..MarkerReadOptions::default()
+        });
+        if !diag_markers.is_empty() {
+            let mut lines = Vec::with_capacity(diag_markers.len());
+            for m in diag_markers {
+                let sev = if m.severity == ERROR { "ERROR" } else { "WARN" };
+                let file = self
+                    .diagnostics
+                    .uris
+                    .get(&m.resource)
+                    .and_then(|u| u["path"].as_str())
+                    .map(PathBuf::from)
+                    .map(|p| {
+                        roots
+                            .iter()
+                            .find_map(|r| p.strip_prefix(r).ok())
+                            .unwrap_or(&p)
+                            .display()
+                            .to_string()
+                            .replace('\\', "/")
+                    })
+                    .unwrap_or_else(|| m.resource.clone());
+                lines.push(format!("  - [{sev}] {file}:{} — {}", m.start_line.max(1), m.message));
+            }
+            hints.diagnostics_summary = Some(lines.join("\n"));
         }
         hints
     }
@@ -2722,6 +2767,18 @@ fn attach_image_palette_item() -> PaletteItem {
         title: "Attach Image to Agent".into(),
         category: Some("Orca".into()),
         description: Some("Attach screenshots or images to the Orca Agent composer".into()),
+        when: None,
+        precondition: None,
+        source: None,
+    }
+}
+
+fn review_multi_diff_palette_item() -> PaletteItem {
+    PaletteItem {
+        id: REVIEW_AGENT_DIFF_COMMAND.into(),
+        title: "Review Agent Changes in Multi-Diff Editor".into(),
+        category: Some("Orca".into()),
+        description: Some("Open all pending Orca Agent file edits together in the native Multi-Diff Editor (/diff)".into()),
         when: None,
         precondition: None,
         source: None,
