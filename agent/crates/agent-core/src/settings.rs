@@ -154,6 +154,10 @@ pub struct AgentSettings {
     /// Optional model override when failing over to `fallback_provider`.
     #[serde(default)]
     pub fallback_model: Option<String>,
+    /// Model per multi-agent role (`planner`, `research`, `frontend`, `backend`, `testing`, `debugging`, `reviewer`).
+    /// A role without an entry uses `model`.
+    #[serde(default)]
+    pub role_models: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for AgentSettings {
@@ -175,6 +179,7 @@ impl Default for AgentSettings {
             context_window: 0,
             fallback_provider: None,
             fallback_model: None,
+            role_models: std::collections::BTreeMap::new(),
         }
     }
 }

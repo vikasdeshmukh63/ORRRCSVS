@@ -13,6 +13,9 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 | Crate | Path | Role |
 |---|---|---|
 | `agent-core` | `agent/crates/agent-core` | Loop, providers, tools, modes, context assembly, settings, path policy, disk `ThreadStore` |
+| `agent-memory` | `agent/crates/agent-memory` | Three memory layers as markdown files (project, user, task) with `memory_search` and `memory_save` tools |
+| `agent-mcp` | `agent/crates/agent-mcp` | MCP client over stdio and HTTP JSON-RPC; registers `mcp__<server>__<tool>` tools |
+| `agent-orch` | `agent/crates/agent-orch` | Supervisor, seven specialist roles, file leases, per-role model routing, planner plan validation |
 
 Build/test from the overlay workspace:
 
@@ -110,7 +113,24 @@ Commands: `orr.workbench.action.openAgentChat`, `orr.workbench.action.askAgent`,
 
 Commands: `orr.workbench.action.inlineEdit`, `orr.workbench.action.attachActiveFileToAgent`, `orr.workbench.action.restoreAgentCheckpoint`.
 
+### Multi-agent, memory & MCP (Phase 5)
+
+| Piece | Path | Role |
+|---|---|---|
+| Supervisor | `agent-orch` `supervisor` | Plans a goal with the Planner role, then runs subtasks in dependency order with at most `DEFAULT_MAX_PARALLEL` at once; a failed subtask skips its dependents |
+| Roles | `agent-orch` `role` | Fixed mode per role: Planner in Plan, Research and Reviewer in Ask, Frontend, Backend and Testing in Agent, Debugging in Debug |
+| File leases | `agent-orch` `lease` | Folder leases cover their children; a subtask takes all of its write paths at once or waits, and releases them when it ends |
+| Lease guard | `agent-orch` `guard` | Wraps each file-writing tool so a write outside the subtask's leases is refused in the tool result, not only in the prompt |
+| Model routing | `agent-orch` `router` | `ModelRouter::from_settings` maps each role to a provider and model, using `AgentSettings::role_models` and the default model otherwise |
+| Memory | `agent-memory` | `MemoryStore` reads and writes `.orca/memory/project`, `.orca/memory/tasks/<session>` and `<user_home>/.orca/User/memory`; entries are markdown with front matter, and a user can edit them by hand |
+| MCP | `agent-mcp` | `load_config` merges `mcpServers` from the user home and the workspace; `connect_all` starts every server within a timeout and a server that fails is reported, not fatal |
+
+The Workbench builds each turn's registry with `agent_tools`: the built-in set, the memory tools, and the MCP tools. MCP servers start for the turn and stop when its registry is dropped (`kill_on_drop`). Memory is reached through the tools only; it is not injected into the prompt yet.
+
+The Supervisor, file leases and memory are not yet exposed in the chat or the CLI, and Background Agent lanes (p5-2) and the browser verification tool (p5-5) are deferred.
+
 ## Next phases
 
 - Per-hunk accept UI (B4); ghost-text completions (B2).
-- SSE streaming for providers; MCP client (B7); `vscode.lm` bridge (B12).
+- MCP server manager and per-tool permission toggles (B7); `vscode.lm` bridge (B12).
+- Team runs from the chat or CLI; Background Agent lanes; browser verification.

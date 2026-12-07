@@ -2833,6 +2833,16 @@ fn agent_settings_palette_item() -> PaletteItem {
     }
 }
 
+/// The tools one turn starts with: the built-in set, the memory tools, and every tool an MCP server in the settings offers.
+/// MCP servers are started for the turn and stop when its registry is dropped.
+async fn agent_tools(root: &std::path::Path, user_home: &std::path::Path, session_id: SessionId) -> ToolRegistry {
+    let mut registry = ToolRegistry::mvp();
+    agent_memory::register_memory_tools(&mut registry, Some(user_home.to_path_buf()), Some(session_id.to_string()));
+    let config = agent_mcp::load_config(root, Some(user_home));
+    agent_mcp::connect_all(&config, agent_mcp::CONNECT_TIMEOUT).await.register_into(&mut registry);
+    registry
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_agent_thread(
     root: PathBuf,
@@ -2949,7 +2959,8 @@ fn run_agent_thread(
             }
         }
 
-        let agent = AgentLoop::new(provider, ToolRegistry::mvp(), config);
+        let tools = agent_tools(&root, &user_home, session_id).await;
+        let agent = AgentLoop::new(provider, tools, config);
         let (events_tx, mut events_rx) = broadcast::channel(256);
 
         let timeline_shared = Arc::new(tokio::sync::Mutex::new(session.timeline.clone()));

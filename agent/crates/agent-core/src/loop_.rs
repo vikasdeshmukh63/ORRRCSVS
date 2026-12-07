@@ -646,6 +646,11 @@ impl AgentLoop {
         if !placeholder && folder_exists {
             return path;
         }
+        // A new file in a folder that does not exist yet is the file the model named. Searching for a same-named file
+        // elsewhere would send the write there and overwrite it.
+        if creating && !placeholder && path.contains('/') {
+            return path;
+        }
         if !name.is_empty() {
             let skip = ["node_modules", ".git", "target", "upstream", ".orca", "graphify-out"];
             let mut matches = walkdir::WalkDir::new(root)

@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 # ORRRCSVS overlay: in-process agent loop (secondary side bar chat). Soft-fork path dep into `agent/`.
 agent-core = { path = "../../../agent/crates/agent-core" }
+agent-mcp = { path = "../../../agent/crates/agent-mcp" }
+agent-memory = { path = "../../../agent/crates/agent-memory" }
 ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true

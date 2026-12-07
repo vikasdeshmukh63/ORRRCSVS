@@ -32,7 +32,7 @@ mod tools;
 mod types;
 
 pub use apply::{ApplyModel, ProviderApply, has_markers, is_marker_line, merge_code_edit};
-pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Decision, PendingApproval, approval_channel};
+pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Decision, PendingApproval, approval_channel, needs_approval};
 pub use changes::{ChangeKind, ChangeSummary, ChangeTracker};
 pub use checkpoint::{CheckpointId, CheckpointMeta, CheckpointStore};
 pub use context::{AssembledContext, ContextAssembler, ContextSource, TurnHints, mode_guide};
@@ -43,7 +43,7 @@ pub use host::{DiagnosticSeverity, HostDiagnostic, IdeHostBridge, SnapshotHostBr
 pub use indexer::{IgnoreMatcher, IndexedChunk, IndexedFile, WorkspaceIndex, chunk_source_file};
 pub use loop_::{AgentEvent, AgentLoop, LoopConfig, LoopOutcome};
 pub use mentions::{format_attachments, load_mentions, parse_at_paths, MentionAttachment};
-pub use mode::AgentMode;
+pub use mode::{AgentMode, EXTERNAL_TOOL_PREFIX, READ_TOOLS, WRITE_TOOLS, is_external_tool};
 pub use models::{list_provider_models, parse_openai_models, ModelList};
 pub use policy::{PathPolicy, ProtectedAction};
 pub use provider::{AnthropicProvider, ChatRequest, FallbackProvider, MockProvider, OpenAiCompatibleProvider, Provider, ProviderStream};

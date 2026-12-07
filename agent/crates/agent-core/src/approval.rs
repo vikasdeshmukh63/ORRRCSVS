@@ -70,7 +70,7 @@ impl Approver for ChannelApprover {
 
 /// Tools that need consent before they run.
 pub fn needs_approval(tool_name: &str) -> bool {
-    matches!(tool_name, "run_terminal" | "run_terminal_cmd" | "web_fetch" | "web_search" | "git_write")
+    crate::mode::is_external_tool(tool_name) || matches!(tool_name, "run_terminal" | "run_terminal_cmd" | "web_fetch" | "web_search" | "git_write")
 }
 
 /// The text shown in the approval prompt.

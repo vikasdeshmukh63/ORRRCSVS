@@ -31,11 +31,19 @@ impl AgentMode {
         match self {
             Self::Ask => READ_TOOLS.contains(&tool_name),
             Self::Agent | Self::Debug => true,
-            // Plan may read and search; anything that writes or runs commands waits for the user to leave Plan.
-            Self::Plan => !WRITE_TOOLS.contains(&tool_name),
+            // Plan may read and search; anything that writes, runs commands or reaches an external server waits for the user to leave Plan.
+            Self::Plan => !WRITE_TOOLS.contains(&tool_name) && !is_external_tool(tool_name),
         }
     }
 }
+
+/// Tools served by an external MCP server: their side effects are unknown, so they are never read-only.
+pub fn is_external_tool(tool_name: &str) -> bool {
+    tool_name.starts_with(EXTERNAL_TOOL_PREFIX)
+}
+
+/// Name prefix of every tool an MCP server registers (`mcp__<server>__<tool>`).
+pub const EXTERNAL_TOOL_PREFIX: &str = "mcp__";
 
 /// Tools that only read.
 pub const READ_TOOLS: &[&str] = &[
@@ -55,6 +63,7 @@ pub const READ_TOOLS: &[&str] = &[
     "web_fetch",
     "graphify_query",
     "todo_write",
+    "memory_search",
     "echo",
 ];
 
@@ -70,4 +79,5 @@ pub const WRITE_TOOLS: &[&str] = &[
     "run_terminal_cmd",
     "run_terminal",
     "git_write",
+    "memory_save",
 ];
