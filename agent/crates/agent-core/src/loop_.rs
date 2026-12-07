@@ -7,7 +7,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tokio::sync::{broadcast, watch};
 
-use crate::apply::ProviderApply;
+use crate::apply::{ApplyModel, ProviderApply};
 use crate::approval::{ApprovalRequest, Approver, Decision, approval_summary, needs_approval};
 use crate::changes::{ChangeKind, ChangeTracker};
 use crate::checkpoint::{CheckpointId, CheckpointStore};
@@ -41,6 +41,8 @@ const FILE_ECHO_CHARS: usize = 8_000;
 
 /// Tools that edit one file named by a path argument: their failures show the model the file's text.
 const FILE_EDIT_TOOLS: &[&str] = &["edit_file", "search_replace", "reapply"];
+/// Tools whose success means a file on disk changed.
+const FILE_WRITE_TOOLS: &[&str] = &["edit_file", "search_replace", "reapply", "write_file", "apply_patch", "move_file", "delete_file"];
 
 /// Tools whose path argument names a file (not a folder): a wrong or `@` path is mapped to the file meant.
 const FILE_PATH_TOOLS: &[&str] = &["read_file", "edit_file", "search_replace", "reapply", "delete_file", "write_file", "apply_patch"];
@@ -181,6 +183,12 @@ struct RunState {
     call_retries: usize,
     /// Tool calls the model made through the API this run.
     tool_calls_made: usize,
+    /// What the user asked this turn (their last message, without attached files).
+    request: String,
+    /// Whether a file-writing tool succeeded this run: what separates "did it" from "said it did it".
+    wrote: bool,
+    /// Whether Orca has already applied the model's described edit itself this run.
+    rewrite_tried: bool,
     /// Whether the post-edit verification gate has already run once this turn.
     verification_ran: bool,
     /// Cumulative usage metrics for telemetry and cost estimation.
@@ -193,6 +201,41 @@ struct RunState {
     wave_checkpoint: Option<CheckpointId>,
     /// Short summary label used for the wave checkpoint.
     wave_label: String,
+}
+
+/// What the user asked this turn: their last message without the attached files, joined with the one before it when
+/// this one is a short "yes, do it". The loop's own nudges are not the user's words.
+fn turn_request(messages: &[Message]) -> String {
+    const SYNTHETIC: &[&str] = &["You said what you would do", "Your reply tried to call", "Orca applied", "Orca tried"];
+    let users: Vec<String> = messages
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .map(|message| message.plain_text())
+        .map(|text| text.split("# Attached context").next().unwrap_or("").trim().to_owned())
+        .filter(|text| !text.is_empty() && !SYNTHETIC.iter().any(|prefix| text.starts_with(prefix)))
+        .collect();
+    let last = users.last().cloned().unwrap_or_default();
+    match users.len().checked_sub(2).and_then(|at| users.get(at)) {
+        Some(before) if last.chars().count() < 60 => format!("{before}\n{last}"),
+        _ => last,
+    }
+}
+
+/// Whether `request` asks for a change to a file (and is not a question about one).
+fn is_edit_request(request: &str) -> bool {
+    const STEMS: &[&str] = &["chang", "updat", "edit", "modif", "fix", "renam", "replac", "add", "remov", "delet", "insert", "rewrit", "refactor", "appl", "implement", "creat", "writ", "yes", "make", "set"];
+    let text = request.to_lowercase();
+    let last_line = text.trim().lines().last().unwrap_or("");
+    if last_line.ends_with('?') {
+        return false;
+    }
+    text.split(|ch: char| !ch.is_alphanumeric()).any(|word| STEMS.iter().any(|stem| word.starts_with(stem)))
+}
+
+/// Whether `reply` says a file was changed ("this change has been applied").
+fn claims_edit(reply: &str) -> bool {
+    let text = reply.to_lowercase().replace('\u{2019}', "'");
+    ["has been applied", "have been applied", "has been updated", "has been changed", "have been made", "i've updated", "i have updated", "i updated", "i've changed", "i have changed", "i've applied", "i have applied", "i've made the change", "successfully updated", "successfully changed"].iter().any(|phrase| text.contains(phrase))
 }
 
 /// Automatically summarizes older middle messages when `used > 85%` of `context_window` so multi-step loops never overflow.
@@ -384,6 +427,9 @@ impl AgentLoop {
             mentions: self.mentioned_files(&messages),
             call_retries: 0,
             tool_calls_made: 0,
+            request: turn_request(&messages),
+            wrote: false,
+            rewrite_tried: false,
             verification_ran: false,
             metrics: UsageMetrics::default(),
             started_at: std::time::Instant::now(),
@@ -517,13 +563,37 @@ impl AgentLoop {
                         continue;
                     }
                 }
-                if !text_mode && mode.is_write_capable() && state.tool_calls_made == 0 && state.call_retries < MAX_CALL_RETRIES && announces_action(&reply_text) {
+                if !text_mode && mode.is_write_capable() && !state.wrote && state.call_retries < MAX_CALL_RETRIES && announces_action(&reply_text) {
                     // Said what it would do and stopped: local models often do. Cursor's models act in the same turn.
                     state.call_retries += 1;
                     state.metrics.retries += 1;
                     let _ = events.send(AgentEvent::Notice { text: "The model described the change without making it; asking it to make it now.".into() });
-                    messages.push(Message::text(Role::User, "You said what you would do but called no tool, so nothing has changed yet. Do it now with your tools (read_file to study the code, edit_file to change a file) instead of describing it."));
+                    let target = state.mentions.first().map_or("the file", String::as_str);
+                    messages.push(Message::text(
+                        Role::User,
+                        format!("You said what you would do but no file has changed yet. Do it now by calling a tool, not by describing it. For example: search_replace with {{\"path\": \"{target}\", \"old_string\": \"<exact text now in the file>\", \"new_string\": \"<replacement>\"}}. Use read_file first if you need the exact text."),
+                    ));
                     continue;
+                }
+                // The model showed or claimed an edit but wrote nothing (a before/after block in chat, "this has been
+                // applied"): apply it to the one file the user named, through the normal tracked write.
+                if mode.is_write_capable()
+                    && !state.wrote
+                    && !state.rewrite_tried
+                    && state.mentions.len() == 1
+                    && is_edit_request(&state.request)
+                    && (reply_text.contains("```") || claims_edit(&reply_text) || announces_action(&reply_text))
+                {
+                    if let Some(feedback) = self.rewrite_mentioned_file(&reply_text, steps, &cx, &cancel, &mut state, &events).await {
+                        if *cancel.borrow() {
+                            return Ok(self.finish(messages, steps, true, &mut state, &events));
+                        }
+                        messages.push(Message::text(Role::User, feedback));
+                        continue;
+                    }
+                }
+                if mode.is_write_capable() && !state.wrote && claims_edit(&reply_text) {
+                    let _ = events.send(AgentEvent::Notice { text: "The model said it changed a file, but no file was written.".into() });
                 }
                 // Post-edit verification gate: check modified files for diagnostics, conflict markers, and syntax errors once.
                 if self.config.verify_edits
@@ -815,6 +885,48 @@ impl AgentLoop {
 
     /// Run one tool call: mode check, approval, execution, events. Always yields a result for the model; a failed edit
     /// also carries the file's text, so the model can copy from it instead of guessing again.
+    /// Writes the change a model only described. Asks the apply model for the whole updated file, then saves it with
+    /// `write_file` so the edit is tracked, checkpointed and can be undone like any other. Returns what to tell the
+    /// model, or `None` when nothing could be applied (the reason is in a notice).
+    async fn rewrite_mentioned_file(
+        &self,
+        reply: &str,
+        step: usize,
+        cx: &ToolContext,
+        cancel: &watch::Receiver<bool>,
+        state: &mut RunState,
+        events: &broadcast::Sender<AgentEvent>,
+    ) -> Option<String> {
+        state.rewrite_tried = true;
+        let path = state.mentions.first()?.clone();
+        let full = cx.ensure_inside_workspace(std::path::Path::new(&path)).ok()?;
+        let original = std::fs::read_to_string(&full).ok()?;
+        let notice = |text: String| {
+            let _ = events.send(AgentEvent::Notice { text });
+        };
+        notice(format!("The model described a change to {path} without making it; applying it to the file."));
+        let apply = ProviderApply::new(self.provider.clone(), self.config.model.clone());
+        let rewritten = match apply.apply(&path, &original, &state.request, reply).await {
+            Ok(text) => text,
+            Err(reason) => {
+                notice(format!("Could not apply the described change to {path}: {reason}"));
+                return None;
+            }
+        };
+        if rewritten == original {
+            notice(format!("The described change would not alter {path}; nothing was written."));
+            return None;
+        }
+        let call = ToolCall { id: format!("rewrite_{step}"), name: "write_file".into(), arguments: serde_json::json!({ "path": path, "contents": rewritten }) };
+        let (content, is_error) = self.dispatch(&call, cx, cancel, state, events).await;
+        let first = content.lines().next().unwrap_or("").to_owned();
+        Some(if is_error {
+            format!("Orca tried to apply your described change to `{path}` and could not: {first}. Say so plainly; do not claim the file changed.")
+        } else {
+            format!("Orca applied the change you described to `{path}` ({first}). Reply with a short summary of what changed and no code blocks.")
+        })
+    }
+
     async fn dispatch(
         &self,
         call: &ToolCall,
@@ -956,6 +1068,9 @@ impl AgentLoop {
             Ok(Err(error)) => ToolOutcome::err(error.to_string()),
             Err(_) => ToolOutcome::err(format!("tool `{}` timed out after {}s", call.name, tool_timeout.as_secs())),
         };
+        if !outcome.is_error && FILE_WRITE_TOOLS.contains(&call.name.as_str()) {
+            state.wrote = true;
+        }
         if is_untrusted_source(&call.name) {
             (fence(&call.name, &outcome.content), outcome.is_error)
         } else {
