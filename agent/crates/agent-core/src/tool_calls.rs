@@ -102,6 +102,17 @@ pub fn attempted_tool_call(text: &str, is_tool: impl Fn(&str) -> bool) -> Option
     text.contains("<tool_call>").then(|| "a tool".to_owned())
 }
 
+/// A short reply that says what the model is about to do ("I'll update the title") rather than what it did: in Agent
+/// mode, with no tool called, the loop sends the model back to do it.
+pub fn announces_action(text: &str) -> bool {
+    let text = text.trim().to_lowercase().replace('\u{2019}', "'");
+    if text.is_empty() || text.len() > 600 {
+        return false;
+    }
+    let text = text.replace("let me know", "");
+    ["i'll ", "i will ", "let me ", "i'm going to ", "i am going to ", "i'm updating ", "i am updating ", "i'll now ", "now i'll ", "next, i'll "].iter().any(|phrase| text.contains(phrase))
+}
+
 /// The value at the start of `text` read leniently, and the bytes it took: strings in backticks, single or triple quotes,
 /// raw control characters inside strings, unknown escapes, trailing commas and Python's `True`/`False`/`None`.
 fn relaxed_value(text: &str) -> Option<(Value, usize)> {
@@ -256,6 +267,14 @@ mod tests {
         assert_eq!(recover_tool_calls(raw_newline, known).unwrap().0[0].arguments["code_edit"], "line one\nline \"two\"");
         let triple = "{\"name\": \"edit_file\", \"arguments\": {\"code_edit\": \"\"\"\n<h1>Hi</h1>\n\"\"\"}}";
         assert_eq!(recover_tool_calls(triple, known).unwrap().0[0].arguments["code_edit"], "<h1>Hi</h1>\n");
+    }
+
+    #[test]
+    fn a_promise_is_told_from_a_report() {
+        assert!(announces_action("I'll update the page title in index.html to \"New Title\" based on your study."));
+        assert!(announces_action("Let me read the file first."));
+        assert!(!announces_action("I have updated the page title in `index.html`."));
+        assert!(!announces_action("Done. Let me know if you want more changes."));
     }
 
     #[test]

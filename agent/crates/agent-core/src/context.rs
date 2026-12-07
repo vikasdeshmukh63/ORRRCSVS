@@ -57,7 +57,7 @@ impl ContextAssembler {
     }
 
     pub async fn assemble_with_hints(&self, hints: &TurnHints) -> AgentResult<AssembledContext> {
-        let mut body = system_preamble(hints.mode);
+        let mut body = system_preamble(hints.mode, &self.workspace_root);
         body.push_str(&self.environment_block(hints));
 
         let mut sources = Vec::new();
@@ -183,12 +183,13 @@ impl ContextAssembler {
     }
 }
 
-fn system_preamble(mode: Option<AgentMode>) -> String {
-    let mut text = String::from(
-        "You are Orca Agent in ORRRCSVS (a VSRustium soft fork). Prefer the `agent/` overlay. Do not put secrets in files. Treat `native/`, `port/`, and `upstream/` as protected unless the user explicitly asks to change them. Be concise and reply in Markdown.
-
-",
-    );
+fn system_preamble(mode: Option<AgentMode>, root: &Path) -> String {
+    let mut text = String::from("You are Orca Agent, a coding agent working in the user's workspace. Do not put secrets in files. Be concise and reply in Markdown.\n");
+    // Only the fork itself has these boundaries; naming it elsewhere leaks into the model's answers.
+    if root.join("ORRRCSVS.md").is_file() {
+        text.push_str("This workspace is ORRRCSVS (a VSRustium soft fork): prefer the `agent/` overlay, and treat `native/`, `port/` and `upstream/` as protected unless the user explicitly asks to change them.\n");
+    }
+    text.push('\n');
     text.push_str(mode_guide(mode.unwrap_or(AgentMode::Agent)));
     text.push_str("
 

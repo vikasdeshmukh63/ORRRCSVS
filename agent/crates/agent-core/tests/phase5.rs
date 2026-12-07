@@ -266,6 +266,20 @@ async fn a_model_that_rejects_tools_mid_run_switches_to_text_edits_without_losin
 }
 
 #[tokio::test]
+async fn a_model_that_only_announces_the_change_is_sent_back_to_make_it() {
+    let dir = workspace("announce");
+    std::fs::write(dir.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+    let (provider, requests) = Scripted::new(vec![
+        Reply::Text("I'll update b in src/a.rs.".into()),
+        Reply::Calls(vec![call("1", "edit_file", json!({"path": "src/a.rs", "old_string": "fn b() {}", "new_string": "fn b() { 1 }"}))]),
+        Reply::Text("Done.".into()),
+    ]);
+    run(provider, LoopConfig::new(&dir), None, "change b").await;
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\nfn b() { 1 }\n");
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn a_tool_calling_model_that_pastes_its_edit_gets_it_applied() {
     let dir = workspace("pasted");
     std::fs::write(dir.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();

@@ -44,7 +44,7 @@ pub use provider::{AnthropicProvider, ChatRequest, MockProvider, OpenAiCompatibl
 pub use session::{Session, SessionId, ThreadStore};
 pub use settings::{AgentSettings, ProviderKind};
 pub use text_edit::{CodeEdit, TextAction, TextEdit, TextToolCall, parse_text_actions, parse_text_edits, protocol_prompt, strip_actions};
-pub use tool_calls::{attempted_tool_call, calls_from_value, recover_tool_calls};
+pub use tool_calls::{announces_action, attempted_tool_call, calls_from_value, recover_tool_calls};
 pub use tools::{
     AliasTool, ApplyPatchArgs, ApplyPatchTool, CodebaseSearchArgs, CodebaseSearchTool, DeleteFileArgs, DeleteFileTool, LastEdit, ReapplyArgs, ReapplyTool,
     SearchReplaceArgs, SearchReplaceTool, TodoItem, TodoWriteTool, WebSearchArgs, WebSearchTool, todo_markdown, EchoTool, EditFileArgs, EditFileTool, FindFilesArgs, FindFilesTool, GitTool, GraphifyQueryArgs,

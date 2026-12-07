@@ -17,7 +17,7 @@ use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 use crate::provider::{ChatRequest, Provider, ProviderStream};
 use crate::text_edit::{TextAction, clean_path, is_placeholder_path, parse_text_actions, protocol_prompt};
-use crate::tool_calls::{attempted_tool_call, recover_tool_calls};
+use crate::tool_calls::{announces_action, attempted_tool_call, recover_tool_calls};
 use crate::tools::{TodoItem, ToolContext, ToolOutcome, ToolRegistry};
 use crate::types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};
 
@@ -263,6 +263,13 @@ impl AgentLoop {
                         messages.push(Message::text(Role::User, format!("Your reply tried to call {name}, but the call could not be read, so nothing ran. Make the call again with the tool-calling API, or as one JSON object {{\"name\": ..., \"arguments\": {{...}}}} that uses double-quoted strings with newlines written as \\n.")));
                         continue;
                     }
+                }
+                if !text_mode && mode == AgentMode::Agent && state.tool_calls_made == 0 && state.call_retries < MAX_CALL_RETRIES && announces_action(&reply_text) {
+                    // Said what it would do and stopped: local models often do. Cursor's models act in the same turn.
+                    state.call_retries += 1;
+                    let _ = events.send(AgentEvent::Notice { text: "The model described the change without making it; asking it to make it now.".into() });
+                    messages.push(Message::text(Role::User, "You said what you would do but called no tool, so nothing has changed yet. Do it now with your tools (read_file to study the code, edit_file to change a file) instead of describing it."));
+                    continue;
                 }
                 return Ok(self.finish(messages, steps, false, &events));
             }
