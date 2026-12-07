@@ -53,6 +53,7 @@ enum ModeArg {
     Ask,
     Agent,
     Plan,
+    Debug,
 }
 
 impl From<ModeArg> for AgentMode {
@@ -61,6 +62,7 @@ impl From<ModeArg> for AgentMode {
             ModeArg::Ask => AgentMode::Ask,
             ModeArg::Agent => AgentMode::Agent,
             ModeArg::Plan => AgentMode::Plan,
+            ModeArg::Debug => AgentMode::Debug,
         }
     }
 }
@@ -153,7 +155,7 @@ async fn main() -> Result<()> {
     }
 
     eprintln!("orca-agent REPL — workspace {}", workspace.display());
-    eprintln!("mode={} model={}  (commands: /ask /agent /plan /quit)", AgentMode::from(args.mode).as_str(), settings.model);
+    eprintln!("mode={} model={}  (commands: /ask /agent /plan /debug /quit)", AgentMode::from(args.mode).as_str(), settings.model);
     let mut mode = AgentMode::from(args.mode);
     loop {
         eprint!("> ");
@@ -181,6 +183,11 @@ async fn main() -> Result<()> {
             "/plan" => {
                 mode = AgentMode::Plan;
                 eprintln!("mode=plan");
+                continue;
+            }
+            "/debug" => {
+                mode = AgentMode::Debug;
+                eprintln!("mode=debug");
                 continue;
             }
             _ => {}

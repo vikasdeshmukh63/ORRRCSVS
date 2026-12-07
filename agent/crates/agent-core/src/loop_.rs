@@ -92,8 +92,20 @@ impl LoopConfig {
 pub enum AgentEvent {
     Token { text: String },
     Assistant { message: Message },
-    ToolStarted { name: String, id: String },
-    ToolFinished { name: String, id: String, content: String, is_error: bool },
+    ToolStarted {
+        name: String,
+        id: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
+    },
+    ToolFinished {
+        name: String,
+        id: String,
+        content: String,
+        is_error: bool,
+        #[serde(default)]
+        duration_ms: u64,
+    },
     /// A tool call created, modified or deleted a file. `diff` is that call's unified diff; the file's net
     /// change since the run began is in the run's `ChangeTracker`.
     FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
@@ -264,7 +276,7 @@ impl AgentLoop {
                         continue;
                     }
                 }
-                if !text_mode && mode == AgentMode::Agent && state.tool_calls_made == 0 && state.call_retries < MAX_CALL_RETRIES && announces_action(&reply_text) {
+                if !text_mode && mode.is_write_capable() && state.tool_calls_made == 0 && state.call_retries < MAX_CALL_RETRIES && announces_action(&reply_text) {
                     // Said what it would do and stopped: local models often do. Cursor's models act in the same turn.
                     state.call_retries += 1;
                     let _ = events.send(AgentEvent::Notice { text: "The model described the change without making it; asking it to make it now.".into() });
@@ -292,7 +304,7 @@ impl AgentLoop {
             }
         }
         add_system_note(messages, &protocol_prompt(mode, &self.tools.definitions_for(mode)));
-        let text = if mode == AgentMode::Agent {
+        let text = if mode.is_write_capable() {
             format!(
                 "`{}` can't call tools itself, so Orca applies the code blocks and runs the tool blocks it writes. A model with tool support (for example qwen2.5-coder or llama3.1) is more reliable.",
                 self.config.model
@@ -483,7 +495,12 @@ impl AgentLoop {
         events: &broadcast::Sender<AgentEvent>,
     ) -> (String, bool) {
         let call = edit.to_tool_call(id.clone());
-        let _ = events.send(AgentEvent::ToolStarted { name: call.name.clone(), id: id.clone() });
+        let started = std::time::Instant::now();
+        let _ = events.send(AgentEvent::ToolStarted {
+            name: call.name.clone(),
+            id: id.clone(),
+            arguments: call.arguments.clone(),
+        });
         let (mut content, mut is_error) = self.run_call(&call, cx, cancel, state, events).await;
         if is_error {
             if let Some(trimmed) = edit.without_trailing_newline() {
@@ -493,7 +510,8 @@ impl AgentLoop {
                 }
             }
         }
-        let _ = events.send(AgentEvent::ToolFinished { name: call.name.clone(), id, content: content.clone(), is_error });
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let _ = events.send(AgentEvent::ToolFinished { name: call.name.clone(), id, content: content.clone(), is_error, duration_ms });
         (content, is_error)
     }
 
@@ -507,9 +525,21 @@ impl AgentLoop {
         state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
     ) -> (String, bool) {
-        let _ = events.send(AgentEvent::ToolStarted { name: call.name.clone(), id: call.id.clone() });
+        let started = std::time::Instant::now();
+        let _ = events.send(AgentEvent::ToolStarted {
+            name: call.name.clone(),
+            id: call.id.clone(),
+            arguments: call.arguments.clone(),
+        });
         let (content, is_error) = self.run_call(call, cx, cancel, state, events).await;
-        let _ = events.send(AgentEvent::ToolFinished { name: call.name.clone(), id: call.id.clone(), content: content.clone(), is_error });
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let _ = events.send(AgentEvent::ToolFinished {
+            name: call.name.clone(),
+            id: call.id.clone(),
+            content: content.clone(),
+            is_error,
+            duration_ms,
+        });
         let mut content = content;
         if is_error && FILE_EDIT_TOOLS.contains(&call.name.as_str()) {
             if let Some(echo) = self.file_echo(call, cx, &state.mentions) {

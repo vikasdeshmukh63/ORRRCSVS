@@ -86,7 +86,8 @@ Write paths are resolved without touching the disk and must stay inside the work
 
 | Piece | Path | Role |
 |---|---|---|
-| Orca Agent view | `native/crates/app/src/workbench/agent_chat.rs` | Secondary side bar chat; **links `agent-core` in-process** (Cursor-style; no child process) |
+| Orca Agent view | `native/crates/app/src/workbench/agent_chat.rs` | Secondary side bar multi-turn chat, `/slash` commands, image attachments, expandable tool inspector, and background task runner; **links `agent-core` in-process** |
+| Agents sidebar & Command Center | `workbench/agent_command_center.rs` | Left Activity Bar `Agents` container (`History` + `Library`) and Center Editor Tab `Agent Command Center` (`orca-agent-center` scheme) |
 | Agent settings | `workbench/agent_settings.rs` + `agent_secrets.rs` | Provider / model / base URL panel; keys in OS secret store (`orca.agent` style accounts) |
 | `orca-agent` | `agent/crates/agent-cli` | Optional CLI / REPL for harness testing outside the IDE |
 

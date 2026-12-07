@@ -41,7 +41,10 @@ pub use mode::AgentMode;
 pub use models::{list_provider_models, parse_openai_models, ModelList};
 pub use policy::{PathPolicy, ProtectedAction};
 pub use provider::{AnthropicProvider, ChatRequest, MockProvider, OpenAiCompatibleProvider, Provider, ProviderStream};
-pub use session::{Session, SessionId, ThreadStore};
+pub use session::{
+    AgentPreset, Session, SessionId, SessionStatus, SessionSummary, ThreadStore, TimelineEntry, TimelineKind,
+    builtin_presets, load_presets, now_unix_ms,
+};
 pub use settings::{AgentSettings, ProviderKind};
 pub use text_edit::{CodeEdit, TextAction, TextEdit, TextToolCall, parse_text_actions, parse_text_edits, protocol_prompt, strip_actions};
 pub use tool_calls::{announces_action, attempted_tool_call, calls_from_value, recover_tool_calls};
@@ -86,5 +89,14 @@ mod mode_tests {
         for name in ["apply_patch", "edit_file", "search_replace", "reapply", "write_file", "delete_file", "run_terminal", "run_terminal_cmd"] {
             assert!(!AgentMode::Plan.allows(name), "{name}");
         }
+    }
+
+    #[test]
+    fn debug_mode_allows_inspection_and_targeted_fixes() {
+        assert!(AgentMode::Debug.is_write_capable());
+        assert!(AgentMode::Debug.allows("read_file"));
+        assert!(AgentMode::Debug.allows("edit_file"));
+        assert!(AgentMode::Debug.allows("run_terminal_cmd"));
+        assert!(crate::mode_guide(AgentMode::Debug).contains("Debug Mode"));
     }
 }

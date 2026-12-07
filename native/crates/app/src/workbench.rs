@@ -85,6 +85,7 @@ mod agent_chat;
 mod agent_chat_changes;
 mod agent_chat_md;
 mod agent_chat_usage;
+mod agent_command_center;
 mod agent_editor;
 mod agent_secrets;
 mod agent_settings;

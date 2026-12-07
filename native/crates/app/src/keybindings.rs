@@ -746,10 +746,18 @@ fn orca_overlay_keybindings(os: Os) -> Vec<Item> {
     let rows: &[&str] = match os {
         Os::Macintosh => &[
             r#"{"key":"cmd+shift+l","command":"orr.workbench.action.openAgentChat"}"#,
+            r#"{"key":"cmd+alt+l","command":"orr.workbench.action.newAgentTask"}"#,
+            r#"{"key":"cmd+alt+m","command":"orr.workbench.action.cycleAgentMode"}"#,
+            r#"{"key":"cmd+alt+k","command":"orr.workbench.action.inlineEdit"}"#,
+            r#"{"key":"cmd+alt+h","command":"orr.workbench.action.openAgentCommandCenter"}"#,
             r#"{"key":"cmd+alt+e","command":"workbench.action.toggleMaximizedAuxiliaryBar"}"#,
         ],
         Os::Windows | Os::Linux => &[
             r#"{"key":"ctrl+shift+l","command":"orr.workbench.action.openAgentChat"}"#,
+            r#"{"key":"ctrl+alt+l","command":"orr.workbench.action.newAgentTask"}"#,
+            r#"{"key":"ctrl+alt+m","command":"orr.workbench.action.cycleAgentMode"}"#,
+            r#"{"key":"ctrl+alt+k","command":"orr.workbench.action.inlineEdit"}"#,
+            r#"{"key":"ctrl+alt+h","command":"orr.workbench.action.openAgentCommandCenter"}"#,
             r#"{"key":"ctrl+alt+e","command":"workbench.action.toggleMaximizedAuxiliaryBar"}"#,
         ],
     };

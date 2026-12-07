@@ -345,7 +345,27 @@ fn to_anthropic_messages(messages: &[Message]) -> (String, Vec<Value>) {
                 }
                 system.push_str(&message.plain_text());
             }
-            Role::User => out.push(json!({ "role": "user", "content": message.plain_text() })),
+            Role::User => {
+                let images = message.image_urls();
+                if images.is_empty() {
+                    out.push(json!({ "role": "user", "content": message.plain_text() }));
+                } else {
+                    let mut blocks = Vec::new();
+                    for url in images {
+                        if let Some((media_type, data)) = parse_data_image_url(url) {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": { "type": "base64", "media_type": media_type, "data": data }
+                            }));
+                        }
+                    }
+                    let text = message.plain_text();
+                    if !text.is_empty() {
+                        blocks.push(json!({ "type": "text", "text": text }));
+                    }
+                    out.push(json!({ "role": "user", "content": blocks }));
+                }
+            }
             Role::Assistant => {
                 let mut content = Vec::new();
                 let text = message.plain_text();
@@ -416,9 +436,19 @@ fn to_openai_message(message: &Message) -> Value {
         Role::Assistant => "assistant",
         Role::Tool => "tool",
     };
+    let images = message.image_urls();
+    let content_val = if message.role == Role::User && !images.is_empty() {
+        let mut parts = vec![json!({ "type": "text", "text": message.plain_text() })];
+        for url in images {
+            parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+        }
+        json!(parts)
+    } else {
+        json!(message.plain_text())
+    };
     let mut obj = json!({
         "role": role,
-        "content": message.plain_text(),
+        "content": content_val,
     });
     if let Some(id) = &message.tool_call_id {
         obj["tool_call_id"] = json!(id);
@@ -442,6 +472,12 @@ fn to_openai_message(message: &Message) -> Value {
             .collect::<Vec<_>>());
     }
     obj
+}
+
+fn parse_data_image_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(";base64,")?;
+    Some((meta, data))
 }
 
 #[cfg(test)]

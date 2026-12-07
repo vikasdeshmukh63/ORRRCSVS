@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Ask = read-only tools; Agent = edits and terminal (with policy); Plan = propose then wait.
+/// Ask = read-only tools; Agent = edits and terminal (with policy); Plan = propose then wait;
+/// Debug = root-cause investigation, targeted fix, and verification (with policy).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentMode {
@@ -8,6 +9,7 @@ pub enum AgentMode {
     #[default]
     Agent,
     Plan,
+    Debug,
 }
 
 impl AgentMode {
@@ -16,14 +18,19 @@ impl AgentMode {
             Self::Ask => "ask",
             Self::Agent => "agent",
             Self::Plan => "plan",
+            Self::Debug => "debug",
         }
+    }
+
+    pub fn is_write_capable(self) -> bool {
+        matches!(self, Self::Agent | Self::Debug)
     }
 
     /// Whether the tool may run in this mode without an extra confirmation gate.
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::Ask => READ_TOOLS.contains(&tool_name),
-            Self::Agent => true,
+            Self::Agent | Self::Debug => true,
             // Plan may read and search; anything that writes or runs commands waits for the user to leave Plan.
             Self::Plan => !WRITE_TOOLS.contains(&tool_name),
         }

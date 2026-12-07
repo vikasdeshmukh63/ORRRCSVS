@@ -69,7 +69,7 @@ pub fn protocol_prompt(mode: AgentMode, tools: &[Value]) -> String {
         text.push('\n');
     }
 
-    if mode == AgentMode::Agent {
+    if mode.is_write_capable() {
         text.push_str(
             "### Editing files\n\
 To change a file, write a code block whose opening fence names the language and the file's path, separated by a colon. Put in it the code that changes with two or three unchanged lines above and below it, and write a comment `... existing code ...` (in the file's comment style) wherever you leave unchanged code out. Orca applies the block to the file. For example:\n\n\

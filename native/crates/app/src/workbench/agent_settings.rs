@@ -131,11 +131,16 @@ impl Workbench {
     }
 
     pub(super) fn agent_user_home(&self, cx: &App) -> std::path::PathBuf {
-        cx.global::<UserDataProfilesService>().profiles.default_profile().location.clone()
+        cx.try_global::<UserDataProfilesService>()
+            .map(|svc| svc.profiles.default_profile().location.clone())
+            .unwrap_or_else(std::env::temp_dir)
     }
 
     /// Sync panel/runtime flags from disk + secret store (call at startup and after save).
     pub(super) fn apply_agent_settings_from_disk(&mut self, cx: &App) {
+        if cx.try_global::<UserDataProfilesService>().is_none() {
+            return;
+        }
         let home = self.agent_user_home(cx);
         let settings = AgentSettings::load(&home);
         self.agent_chat.settings.provider = settings.provider;

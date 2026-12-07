@@ -204,6 +204,7 @@ pub fn mode_guide(mode: AgentMode) -> &'static str {
         AgentMode::Agent => AGENT_GUIDE,
         AgentMode::Ask => ASK_GUIDE,
         AgentMode::Plan => PLAN_GUIDE,
+        AgentMode::Debug => DEBUG_GUIDE,
     }
 }
 
@@ -237,7 +238,14 @@ const ASK_GUIDE: &str = "## Mode: Ask
 You can not change files in this mode. Answer questions about the code from the context you were given, and look things up with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`) when you need more. When code is the answer, show it in a fenced block and tell the user to switch to Agent mode to have it applied.";
 
 const PLAN_GUIDE: &str = "## Mode: Plan
-Explore with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`), then reply with a concise numbered plan: the files to change and what changes in each, and any risk or question. Do not edit files in this mode; the user switches to Agent mode to apply the plan.";
+Explore with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`), then reply with a concise numbered plan: the files to change and what changes in each, complexity/risk notes, and verification steps. Do not edit files in this mode; the user can click Approve & Run Plan to execute it in Agent mode.";
+
+const DEBUG_GUIDE: &str = "## Mode: Debug
+You are operating in dedicated Debug Mode. Follow a strict root-cause engineering workflow:
+1. Reproduce & Inspect: read error messages, logs, failing tests, and relevant source files (`read_file`, `grep_search`, `codebase_search`, `git`). Never guess a cause before reading the code.
+2. Trace Execution: follow callers, imports, state transitions, and edge cases to isolate the exact root cause rather than masking symptoms.
+3. State Root Cause: briefly explain the root cause and affected code path to the user, and track multi-step fixes with `todo_write`.
+4. Fix & Verify: apply the minimal targeted fix (`edit_file` or `search_replace`), then verify with `run_terminal_cmd` (after user approval) or by checking the applied diff before reporting completion.";
 
 fn chrono_date() -> String {
     // Avoid a chrono dependency: local YYYY-MM-DD via the process.

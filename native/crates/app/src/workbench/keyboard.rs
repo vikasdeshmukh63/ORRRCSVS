@@ -510,6 +510,7 @@ impl Workbench {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
                 super::disassembly_view::DISASSEMBLY_SCHEME => "workbench.debug.disassemblyView",
+                super::agent_command_center::AGENT_COMMAND_CENTER_SCHEME => "orr.workbench.agentCommandCenter",
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
                 // textfiles.ts `TEXT_FILE_EDITOR_ID`.
                 _ => "workbench.editors.files.textFileEditor",

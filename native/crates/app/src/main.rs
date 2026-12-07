@@ -622,6 +622,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.install_template_extensions(window, cx);
                 workbench.offer_settings_import(window, cx);
                 workbench.offer_graphify_build(window, cx);
+                workbench.init_orca_overlay(window, cx);
                 workbench.start_terminal_host();
                 workbench.watch_editor_focus(window, cx);
                 workbench.watch_comment_reply_blur(window, cx);

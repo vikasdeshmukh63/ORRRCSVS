@@ -35,6 +35,24 @@ impl Message {
         Self { role, content: vec![ContentPart::Text { text: text.into() }], tool_calls: None, tool_call_id: None, name: None }
     }
 
+    pub fn user_with_images(text: impl Into<String>, image_urls: Vec<String>) -> Self {
+        let mut content = vec![ContentPart::Text { text: text.into() }];
+        for url in image_urls {
+            content.push(ContentPart::ImageUrl { url });
+        }
+        Self { role: Role::User, content, tool_calls: None, tool_call_id: None, name: None }
+    }
+
+    pub fn image_urls(&self) -> Vec<&str> {
+        self.content
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::ImageUrl { url } => Some(url.as_str()),
+                ContentPart::Text { .. } => None,
+            })
+            .collect()
+    }
+
     pub fn plain_text(&self) -> String {
         self.content
             .iter()
