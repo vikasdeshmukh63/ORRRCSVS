@@ -158,6 +158,9 @@ pub struct AgentSettings {
     /// A role without an entry uses `model`.
     #[serde(default)]
     pub role_models: std::collections::BTreeMap<String, String>,
+    /// Standing permission choices: the web domains `web_fetch` may read without a prompt.
+    #[serde(default)]
+    pub permissions: crate::permissions::PermissionPolicy,
 }
 
 impl Default for AgentSettings {
@@ -180,6 +183,7 @@ impl Default for AgentSettings {
             fallback_provider: None,
             fallback_model: None,
             role_models: std::collections::BTreeMap::new(),
+            permissions: crate::permissions::PermissionPolicy::default(),
         }
     }
 }

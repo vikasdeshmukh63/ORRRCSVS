@@ -126,6 +126,8 @@ async fn undo_after_a_run_restores_every_file() {
     let changes = ChangeTracker::new();
     let mut config = LoopConfig::new(&dir);
     config.changes = changes.clone();
+    // Deleting a file asks the user; this run's user says yes.
+    config.approver = Some(Arc::new(agent_core::AutoApprove));
     let (provider, _) = Scripted::new(vec![
         Reply::Calls(vec![
             call("1", "write_file", json!({"path": "src/new.rs", "contents": "fresh\n"})),

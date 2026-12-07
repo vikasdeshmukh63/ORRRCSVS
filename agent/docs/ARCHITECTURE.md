@@ -113,6 +113,19 @@ Commands: `orr.workbench.action.openAgentChat`, `orr.workbench.action.askAgent`,
 
 Commands: `orr.workbench.action.inlineEdit`, `orr.workbench.action.attachActiveFileToAgent`, `orr.workbench.action.restoreAgentCheckpoint`.
 
+### Security hardening & replay evals (Phase 6)
+
+| Piece | Path | Role |
+|---|---|---|
+| Permission matrix | `agent-core` `permissions` | `evaluate` returns `Deny` (a path that leaves the workspace), `Ask` (deleting a file, git commit or checkout, installing packages: asked on every call, never covered by "allow for this run"), `Trusted` (`web_fetch` to a listed domain), or `Allow` (the tool's own rules) |
+| Approval gate | `agent-core` `loop_` `run_call` | Runs the matrix before the tool; `Ask` with no approver is refused, so an unattended team run cannot delete or install |
+| Envelopes | `agent-core` `untrusted` | `fence` wraps the output of `read_file`, search, `git`, web and `mcp__*` tools; a closing or opening envelope tag inside the text is escaped; `UNTRUSTED_NOTE` is in every system prompt |
+| Replay | `agent-core` `replay` | `canonical_trace` keeps the order of states and each tool's name, error flag and first 160 characters of result; timestamps, durations and ids are left out |
+
+The envelope is a boundary the model is told about, not a sandbox: a model can still be persuaded to act on text inside it. Its guarantee is that the text cannot close the envelope early. The golden suite is `agent/crates/agent-core/tests/replay.rs`, with the expected text in `tests/golden/loop_trace.txt`; set `UPDATE_GOLDEN=1` to regenerate it after an intended change. The cost table is checked against the prices in `estimate_cost_usd` in `tests/cost.rs`, and those prices must be checked against the providers' pricing pages by hand.
+
+Not yet built: the `vscode.lm` bridge (p6-3), the GPUI frame-time gates in p6-4, and a settings panel for the permission matrix (the web domain list is edited in `orca-agent.json`).
+
 ### Multi-agent, memory & MCP (Phase 5)
 
 | Piece | Path | Role |

@@ -270,6 +270,8 @@ fn system_preamble(mode: Option<AgentMode>, root: &Path) -> String {
     if root.join("ORRRCSVS.md").is_file() {
         text.push_str("This workspace is ORRRCSVS (a VSRustium soft fork): prefer the `agent/` overlay, and treat `native/`, `port/` and `upstream/` as protected unless the user explicitly asks to change them.\n");
     }
+    text.push_str(crate::untrusted::NOTE);
+    text.push('\n');
     text.push('\n');
     text.push_str(mode_guide(mode.unwrap_or(AgentMode::Agent)));
     text.push_str("

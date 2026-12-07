@@ -50,7 +50,8 @@ async fn read_file_and_apply_patch_round_trip() {
 
     let read = loop_.run_once(r#"CALL read_file {"path":"a.txt"}"#).await.expect("read");
     let tool = read.messages.iter().find(|message| message.role == agent_core::Role::Tool).expect("tool");
-    assert_eq!(tool.plain_text(), "two");
+    // File text reaches the model inside an untrusted-content envelope.
+    assert_eq!(tool.plain_text(), "<untrusted_content source=\"read_file\">\ntwo\n</untrusted_content>");
 }
 
 #[tokio::test]

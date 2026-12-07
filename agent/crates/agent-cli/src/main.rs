@@ -136,6 +136,7 @@ async fn main() -> Result<()> {
     config.max_steps = settings.max_steps;
     config.terminal_approved = args.approve_terminal;
     config.path_policy = settings.path_policy.clone();
+    config.permissions = settings.permissions.clone();
     let changes = ChangeTracker::new();
     config.changes = changes.clone();
     if !args.approve_terminal && !args.json_events {
@@ -199,6 +200,7 @@ async fn main() -> Result<()> {
         turn_config.max_steps = settings.max_steps;
         turn_config.terminal_approved = args.approve_terminal;
         turn_config.path_policy = settings.path_policy.clone();
+        turn_config.permissions = settings.permissions.clone();
         turn_config.changes = changes.clone();
         if !args.approve_terminal {
             turn_config.approver = Some(Arc::new(StdinApprover));

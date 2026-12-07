@@ -208,8 +208,8 @@ async fn find_files_finds_by_glob_and_by_name_and_skips_build_folders() {
     ]);
     let result = run(provider, LoopConfig::new(&dir), None, "find").await;
     let outputs = tool_text(&result);
-    assert_eq!(outputs[0], "index.html\npublic/pages/about.html");
-    assert_eq!(outputs[1], "public/pages/about.html");
+    assert_eq!(outputs[0], agent_core::fence_untrusted("find_files", "index.html\npublic/pages/about.html"));
+    assert_eq!(outputs[1], agent_core::fence_untrusted("find_files", "public/pages/about.html"));
     assert!(outputs[2].contains("no files match"));
 }
 
@@ -249,7 +249,7 @@ async fn read_file_reads_a_line_range_and_cuts_big_files() {
     ]);
     let result = run(provider, LoopConfig::new(&dir), None, "read").await;
     let outputs = tool_text(&result);
-    assert_eq!(outputs[0], "two\nthree\n\n[lines 2-3 of 4]");
+    assert_eq!(outputs[0], agent_core::fence_untrusted("read_file", "two\nthree\n\n[lines 2-3 of 4]"));
     assert!(outputs[1].len() < 101_000 && outputs[1].contains("[cut at 100000 bytes"), "{}", outputs[1].len());
 }
 

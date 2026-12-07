@@ -199,5 +199,5 @@ async fn old_tool_names_still_run() {
     let results = tool_results(&result);
     assert!(results[0].contains("src/a.txt:1:needle"), "{}", results[0]);
     assert!(results[1].contains("src/a.txt"), "{}", results[1]);
-    assert_eq!(results[2], "needle\n");
+    assert_eq!(results[2], agent_core::fence_untrusted("read_file", "needle\n"));
 }

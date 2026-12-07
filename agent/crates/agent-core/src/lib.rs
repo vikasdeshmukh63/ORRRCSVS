@@ -20,8 +20,10 @@ mod loop_;
 mod mentions;
 mod mode;
 mod models;
+mod permissions;
 mod policy;
 mod provider;
+mod replay;
 mod runtime;
 mod session;
 mod settings;
@@ -30,6 +32,7 @@ mod text_edit;
 mod tool_calls;
 mod tools;
 mod types;
+mod untrusted;
 
 pub use apply::{ApplyModel, ProviderApply, has_markers, is_marker_line, merge_code_edit};
 pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Decision, PendingApproval, approval_channel, needs_approval};
@@ -45,7 +48,10 @@ pub use loop_::{AgentEvent, AgentLoop, LoopConfig, LoopOutcome};
 pub use mentions::{format_attachments, load_mentions, parse_at_paths, MentionAttachment};
 pub use mode::{AgentMode, EXTERNAL_TOOL_PREFIX, READ_TOOLS, WRITE_TOOLS, is_external_tool};
 pub use models::{list_provider_models, parse_openai_models, ModelList};
+pub use permissions::{PermissionPolicy, Verdict, escapes_workspace, evaluate as evaluate_permission, host_of, package_install};
 pub use policy::{PathPolicy, ProtectedAction};
+pub use replay::{canonical_trace, read_trace};
+pub use untrusted::{NOTE as UNTRUSTED_NOTE, TAG as UNTRUSTED_TAG, fence as fence_untrusted, is_untrusted_source};
 pub use provider::{AnthropicProvider, ChatRequest, FallbackProvider, MockProvider, OpenAiCompatibleProvider, Provider, ProviderStream};
 pub use runtime::{
     AgentRunState, ExecutionId, PauseController, TraceRecord, TraceStore, UsageMetrics, VerificationReport,

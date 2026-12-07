@@ -2904,6 +2904,7 @@ fn run_agent_thread(
         config.max_steps = settings.max_steps;
         config.context_window = settings.effective_context_window();
         config.path_policy = settings.path_policy.clone();
+        config.permissions = settings.permissions.clone();
         config.changes = changes.clone();
         config.pause = Some(pause_rx);
         config.host_bridge = Some(host_bridge);

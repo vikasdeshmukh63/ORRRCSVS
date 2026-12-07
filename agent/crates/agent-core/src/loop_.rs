@@ -16,6 +16,7 @@ use crate::context_usage::{ContextUsage, estimate_tokens, measure};
 use crate::error::{AgentError, AgentResult};
 use crate::host::IdeHostBridge;
 use crate::mode::AgentMode;
+use crate::permissions::{PermissionPolicy, Verdict, evaluate};
 use crate::policy::PathPolicy;
 use crate::provider::{ChatRequest, Provider, ProviderStream};
 use crate::runtime::{
@@ -27,6 +28,7 @@ use crate::text_edit::{TextAction, clean_path, is_placeholder_path, parse_text_a
 use crate::tool_calls::{announces_action, attempted_tool_call, recover_tool_calls};
 use crate::tools::{TodoItem, ToolContext, ToolOutcome, ToolRegistry};
 use crate::types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};
+use crate::untrusted::{fence, is_untrusted_source};
 
 /// Characters of one tool's output sent back to a model that runs tools through text blocks.
 const TOOL_RESULT_CHARS: usize = 12_000;
@@ -72,6 +74,8 @@ pub struct LoopConfig {
     pub verify_edits: bool,
     /// Write JSONL execution traces to `<workspace>/.orca/traces/<execution_id>.jsonl`.
     pub record_traces: bool,
+    /// Standing permission choices (the domains `web_fetch` may read without a prompt).
+    pub permissions: PermissionPolicy,
 }
 
 impl std::fmt::Debug for LoopConfig {
@@ -106,6 +110,7 @@ impl LoopConfig {
             host_bridge: None,
             verify_edits: true,
             record_traces: false,
+            permissions: PermissionPolicy::default(),
         }
     }
 }
@@ -873,8 +878,15 @@ impl AgentLoop {
             return (format!("unknown tool `{}`; the tools are: {}", call.name, known.join(", ")), true);
         };
         let arguments = self.resolve_arguments(call, &state.mentions);
+        let verdict = evaluate(&call.name, &arguments, &self.config.permissions, &self.config.workspace_root);
+        if let Verdict::Deny(reason) = &verdict {
+            return (reason.clone(), true);
+        }
 
         let mut call_cx = cx.clone();
+        if verdict == Verdict::Trusted {
+            call_cx.terminal_approved = true;
+        }
         if self.config.auto_checkpoint {
             for key in ["target_file", "file_path", "path", "file", "source_path", "destination_path"] {
                 if let Some(rel) = arguments.get(key).and_then(serde_json::Value::as_str) {
@@ -892,7 +904,24 @@ impl AgentLoop {
                 }
             }
         }
-        if needs_approval(&call.name) && !call_cx.terminal_approved {
+        if let Verdict::Ask(reason) = &verdict {
+            // Asked every time: an earlier "allow for this run" does not cover these calls.
+            let Some(approver) = self.config.approver.as_ref() else {
+                return (format!("`{}` needs the user's approval ({reason}), and nobody can give it in this run", call.name), true);
+            };
+            self.emit_state(AgentRunState::WaitingForApproval, Some(format!("{}: {reason}", call.name)), events, &state.traces);
+            let _ = events.send(AgentEvent::ApprovalRequested { id: call.id.clone(), name: call.name.clone(), summary: reason.clone() });
+            let request = ApprovalRequest { id: call.id.clone(), tool: call.name.clone(), summary: reason.clone() };
+            let decision = tokio::select! {
+                decision = approver.approve(request) => decision,
+                () = cancelled(cancel.clone()) => Decision::Deny,
+            };
+            self.emit_state(AgentRunState::RunningTools, None, events, &state.traces);
+            match decision {
+                Decision::Allow | Decision::AllowForRun => call_cx.terminal_approved = true,
+                Decision::Deny => return (format!("the user did not allow `{}`", call.name), true),
+            }
+        } else if needs_approval(&call.name) && !call_cx.terminal_approved {
             if state.approved_for_run.contains(&call.name) {
                 call_cx.terminal_approved = true;
             } else if let Some(approver) = &self.config.approver {
@@ -927,7 +956,11 @@ impl AgentLoop {
             Ok(Err(error)) => ToolOutcome::err(error.to_string()),
             Err(_) => ToolOutcome::err(format!("tool `{}` timed out after {}s", call.name, tool_timeout.as_secs())),
         };
-        (outcome.content, outcome.is_error)
+        if is_untrusted_source(&call.name) {
+            (fence(&call.name, &outcome.content), outcome.is_error)
+        } else {
+            (outcome.content, outcome.is_error)
+        }
     }
 
     fn finish(
