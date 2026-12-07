@@ -115,6 +115,9 @@ pub struct AgentSettings {
     /// Explicit offline mock (settings UI). When false, live providers are used if a key is available.
     #[serde(default)]
     pub use_mock: bool,
+    /// The model's context window in tokens, for the context usage gauge; 0 picks one from the provider and model.
+    #[serde(default)]
+    pub context_window: usize,
 }
 
 impl Default for AgentSettings {
@@ -133,12 +136,18 @@ impl Default for AgentSettings {
             },
             tool_allowlist: None,
             use_mock: false,
+            context_window: 0,
         }
     }
 }
 
 impl AgentSettings {
     /// Local-first defaults (Ollama OpenAI-compatible endpoint).
+    /// `context_window`, or the provider's usual window when it is 0.
+    pub fn effective_context_window(&self) -> usize {
+        if self.context_window > 0 { self.context_window } else { crate::context_usage::default_context_window(self.provider, &self.model) }
+    }
+
     pub fn local_ollama() -> Self {
         Self {
             provider: ProviderKind::Ollama,

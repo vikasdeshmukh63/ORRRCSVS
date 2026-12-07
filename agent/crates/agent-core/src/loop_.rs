@@ -11,6 +11,7 @@ use crate::apply::ProviderApply;
 use crate::approval::{ApprovalRequest, Approver, Decision, approval_summary, needs_approval};
 use crate::changes::{ChangeKind, ChangeTracker};
 use crate::context::mode_guide;
+use crate::context_usage::{ContextUsage, measure};
 use crate::error::{AgentError, AgentResult};
 use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
@@ -49,6 +50,8 @@ pub struct LoopConfig {
     pub changes: ChangeTracker,
     /// Asked before a tool that needs consent runs (unless `terminal_approved`). Without one such tools refuse.
     pub approver: Option<Arc<dyn Approver>>,
+    /// The model's context window in tokens, for `AgentEvent::ContextUsage`.
+    pub context_window: usize,
 }
 
 impl std::fmt::Debug for LoopConfig {
@@ -76,6 +79,7 @@ impl LoopConfig {
             auto_checkpoint: true,
             changes: ChangeTracker::new(),
             approver: None,
+            context_window: 128_000,
         }
     }
 }
@@ -92,6 +96,8 @@ pub enum AgentEvent {
     FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
     /// The loop is waiting for the user to allow a tool call.
     ApprovalRequested { id: String, name: String, summary: String },
+    /// What the next request fills of the context window, sent before each request.
+    ContextUsage { usage: ContextUsage },
     /// The run's task list changed (`todo_write`).
     Todos { items: Vec<TodoItem> },
     /// Something the user should know about the run (for example, the model can not call tools).
@@ -185,6 +191,7 @@ impl AgentLoop {
             steps += 1;
 
             let tools = if tools_enabled { self.tools.definitions_for(mode) } else { Vec::new() };
+            let _ = events.send(AgentEvent::ContextUsage { usage: measure(&messages, &tools, self.config.context_window) });
             let request = ChatRequest { messages: messages.clone(), tools, model: self.config.model.clone() };
             let mut stream = self.provider.complete(request).await?;
             let mut finished: Option<Message> = None;

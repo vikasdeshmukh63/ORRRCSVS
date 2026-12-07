@@ -24,6 +24,7 @@ use tokio::sync::{broadcast, watch};
 use super::Workbench;
 use super::agent_chat_changes::EditCard;
 use super::agent_chat_md;
+use super::agent_chat_usage;
 use super::agent_settings::{self, AgentSettingsForm, OPEN_AGENT_SETTINGS_COMMAND};
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::layout::Part;
@@ -104,6 +105,10 @@ pub(crate) struct AgentChat {
     pub copied: Option<SharedString>,
     /// The model can not call tools, so its actions are blocks in its reply; the cards show them, so the text hides them.
     pub text_mode: bool,
+    /// What the last request filled of the context window (or an estimate before the first message).
+    pub usage: Option<agent_core::ContextUsage>,
+    /// The Context Usage popover is shown.
+    pub usage_open: bool,
 }
 
 impl AgentChat {
@@ -129,6 +134,8 @@ impl AgentChat {
             cancel: None,
             copied: None,
             text_mode: false,
+            usage: None,
+            usage_open: false,
         }
     }
 }
@@ -158,7 +165,7 @@ impl AgentChatMode {
         }
     }
 
-    fn to_core(self) -> AgentMode {
+    pub(super) fn to_core(self) -> AgentMode {
         match self {
             Self::Ask => AgentMode::Ask,
             Self::Agent => AgentMode::Agent,
@@ -175,6 +182,7 @@ enum UiUpdate {
     FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
     Notice(String),
     Todos(Vec<agent_core::TodoItem>),
+    Usage(agent_core::ContextUsage),
     Approval(PendingApproval),
     Done,
     Error(String),
@@ -240,7 +248,14 @@ impl Workbench {
             workbench.agent_chat.input.set_value(String::new());
             workbench.agent_chat.stick_to_bottom = true;
             workbench.agent_chat.scroll.set_offset(point(px(0.), px(0.)));
+            workbench.agent_chat.usage = None;
+            workbench.agent_chat.usage_open = false;
             cx.notify();
+            Outcome::done()
+        });
+        self.commands.register(agent_chat_usage::SHOW_CONTEXT_USAGE_COMMAND, |workbench, _, window, cx| {
+            workbench.open_agent_panel(window, cx);
+            workbench.toggle_agent_context_usage(window, cx);
             Outcome::done()
         });
         self.commands.register("orr.workbench.action.stopAgent", |workbench, _, _, cx| {
@@ -263,7 +278,7 @@ impl Workbench {
             Outcome::done()
         });
 
-        for item in [open_agent_palette_item(), ask_agent_palette_item(), agent_settings_palette_item()] {
+        for item in [open_agent_palette_item(), ask_agent_palette_item(), agent_settings_palette_item(), context_usage_palette_item()] {
             if !self.quick_access.menu.iter().any(|existing| existing.id == item.id) {
                 self.quick_access.menu.push(item);
             }
@@ -601,6 +616,9 @@ impl Workbench {
                             workbench.agent_refresh_changes();
                             workbench.scroll_agent_chat_to_bottom();
                         }
+                        UiUpdate::Usage(usage) => {
+                            workbench.agent_chat.usage = Some(usage);
+                        }
                         UiUpdate::Todos(items) => {
                             workbench.flush_streaming_assistant();
                             let line = ChatLine { role: "todos".into(), text: agent_core::todo_markdown(&items).into(), ..Default::default() };
@@ -771,6 +789,7 @@ impl Workbench {
             .child(toolbar);
 
         let mention_popup = self.render_mention_suggest(muted, fg, cx);
+        let usage_popover = self.render_agent_context_usage(fg, muted, cx);
         let approval = self.render_agent_approval(fg, muted, pal.code_bg, cx);
         let changes_bar = self.render_agent_changes(fg, muted, cx);
         let scroll = self.agent_chat.scroll.clone();
@@ -797,6 +816,7 @@ impl Workbench {
             .bg(side)
             .child(transcript_scroll)
             .children(mention_popup)
+            .children(usage_popover)
             .children(approval)
             .children(changes_bar)
             .child(composer)
@@ -929,6 +949,7 @@ impl Workbench {
                 workbench.execute_command("orr.workbench.action.toggleAgentMock", Vec::new(), window, cx);
             }));
         }
+        actions = actions.child(self.render_agent_usage_button(fg, muted, cx));
         actions = actions.child(self.agent_icon_button("agent-settings", "gear", "Agent settings", cx, |workbench, window, cx| workbench.open_agent_settings(window, cx)));
 
         div()
@@ -1253,6 +1274,18 @@ fn open_agent_palette_item() -> PaletteItem {
     }
 }
 
+fn context_usage_palette_item() -> PaletteItem {
+    PaletteItem {
+        id: agent_chat_usage::SHOW_CONTEXT_USAGE_COMMAND.into(),
+        title: "Show Context Usage".into(),
+        category: Some("Orca".into()),
+        description: Some("How much of the model's context window the agent chat fills, by kind".into()),
+        when: None,
+        precondition: None,
+        source: None,
+    }
+}
+
 fn ask_agent_palette_item() -> PaletteItem {
     PaletteItem {
         id: ASK_AGENT_COMMAND.into(),
@@ -1308,6 +1341,7 @@ fn run_agent_thread(
         config.mode = mode;
         config.model = settings.model.clone();
         config.max_steps = settings.max_steps;
+        config.context_window = settings.effective_context_window();
         config.path_policy = settings.path_policy.clone();
         config.changes = changes;
         // Commands wait for the user: the chat panel shows the question and sends the answer back.
@@ -1346,6 +1380,7 @@ fn run_agent_thread(
                         AgentEvent::FileChanged { path, kind, added, removed, diff } => UiUpdate::FileChanged { path, kind, added, removed, diff },
                         AgentEvent::Notice { text } => UiUpdate::Notice(text),
                         AgentEvent::Todos { items } => UiUpdate::Todos(items),
+                        AgentEvent::ContextUsage { usage } => UiUpdate::Usage(usage),
                         AgentEvent::ApprovalRequested { .. } => continue,
                         AgentEvent::Done { .. } => {
                             let _ = ui_tx.unbounded_send(UiUpdate::Done);

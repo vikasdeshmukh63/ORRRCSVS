@@ -48,6 +48,10 @@ The tool set is Cursor's agent's, with its names and argument names: `codebase_s
 
 Write paths are resolved without touching the disk and must stay inside the workspace (`..`, absolute paths and symlinks are refused). `PathPolicy` warns or blocks writes under `native/`, `port/`, `upstream/`, `.git/`.
 
+### Context usage
+
+`context_usage::measure` splits a request into System prompt, Tool definitions (or the text protocol), Rules (`## Project instructions` sections), Attached files (the `# Attached context` appendix) and Conversation, at about four characters a token, against `LoopConfig::context_window` (`AgentSettings::effective_context_window`: the setting, or 8K for Ollama, 200K for Anthropic, 128K otherwise). The loop sends it as `AgentEvent::ContextUsage` before every request; the chat's Context Usage popover shows the last one, or an estimate from the system prompt and tool schemas before the first message.
+
 ### Change tracking
 
 `ChangeTracker` is a shared handle on the files the agent wrote: the text before its first edit and the text now. It gives the net change per file (`list`), a unified diff (`diff`), `keep` (accept, drop from the list) and `undo` (restore the original; refuses when the file no longer holds what the agent wrote, unless forced). `diff` is a small in-crate line diff, so the overlay adds no dependency to `native/Cargo.lock`.

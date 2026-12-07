@@ -11,6 +11,7 @@ mod approval;
 mod changes;
 mod checkpoint;
 mod context;
+mod context_usage;
 mod diff;
 mod error;
 mod loop_;
@@ -31,6 +32,7 @@ pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Deci
 pub use changes::{ChangeKind, ChangeSummary, ChangeTracker};
 pub use checkpoint::{CheckpointId, CheckpointMeta, CheckpointStore};
 pub use context::{AssembledContext, ContextAssembler, ContextSource, TurnHints, mode_guide};
+pub use context_usage::{ContextUsage, UsageCategory, default_context_window, estimate_tokens, measure as measure_context};
 pub use diff::{DiffStats, diff_stats, unified_diff};
 pub use error::{AgentError, AgentResult};
 pub use loop_::{AgentEvent, AgentLoop, LoopConfig, LoopOutcome};
