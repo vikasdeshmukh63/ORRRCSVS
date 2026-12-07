@@ -266,12 +266,26 @@ async fn a_model_that_rejects_tools_mid_run_switches_to_text_edits_without_losin
 }
 
 #[tokio::test]
-async fn text_blocks_are_ignored_for_models_that_do_call_tools() {
+async fn a_tool_calling_model_that_pastes_its_edit_gets_it_applied() {
+    let dir = workspace("pasted");
+    std::fs::write(dir.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+    let (provider, _) = Scripted::new(vec![Reply::Text(BLOCK.into()), Reply::Text("Done.".into())]);
+    run(provider, LoopConfig::new(&dir), None, "change b").await;
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\nfn b() { 2 }\n");
+}
+
+#[tokio::test]
+async fn text_blocks_are_ignored_once_the_model_has_called_tools_or_in_ask_mode() {
     let dir = workspace("noblocks");
     std::fs::write(dir.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
-    let (provider, _) = Scripted::new(vec![Reply::Text(BLOCK.into())]);
+    let (provider, _) = Scripted::new(vec![Reply::Calls(vec![call("1", "read_file", json!({"path": "src/a.rs"}))]), Reply::Text(BLOCK.into())]);
     run(provider, LoopConfig::new(&dir), None, "explain").await;
     assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\nfn b() {}\n", "an explanation containing a block is not an edit");
+    let (provider, _) = Scripted::new(vec![Reply::Text(BLOCK.into())]);
+    let mut config = LoopConfig::new(&dir);
+    config.mode = AgentMode::Ask;
+    run(provider, config, None, "explain").await;
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\nfn b() {}\n");
 }
 
 struct Recording {

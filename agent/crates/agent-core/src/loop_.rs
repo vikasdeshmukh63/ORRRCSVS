@@ -17,12 +17,15 @@ use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 use crate::provider::{ChatRequest, Provider, ProviderStream};
 use crate::text_edit::{TextAction, clean_path, is_placeholder_path, parse_text_actions, protocol_prompt};
-use crate::tool_calls::recover_tool_calls;
+use crate::tool_calls::{attempted_tool_call, recover_tool_calls};
 use crate::tools::{TodoItem, ToolContext, ToolOutcome, ToolRegistry};
 use crate::types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};
 
 /// Characters of one tool's output sent back to a model that runs tools through text blocks.
 const TOOL_RESULT_CHARS: usize = 12_000;
+
+/// Times one run asks the model again for a tool call it wrote but that could not be read.
+const MAX_CALL_RETRIES: usize = 2;
 
 /// Characters of a file shown back to a model whose edit did not match it.
 const FILE_ECHO_CHARS: usize = 8_000;
@@ -125,6 +128,10 @@ struct RunState {
     approved_for_run: HashSet<String>,
     /// Files the user named with `@`: where a call goes when the model writes a wrong or placeholder path.
     mentions: Vec<String>,
+    /// Times the model was asked to resend a call that could not be read.
+    call_retries: usize,
+    /// Tool calls the model made through the API this run.
+    tool_calls_made: usize,
 }
 
 /// Resolves when cancel is signaled; never resolves if the sender is gone without signaling.
@@ -177,7 +184,7 @@ impl AgentLoop {
         if !tools_enabled {
             text_mode = self.enter_text_mode(mode, &mut messages, &events);
         }
-        let mut state = RunState { approved_for_run: HashSet::new(), mentions: self.mentioned_files(&messages) };
+        let mut state = RunState { approved_for_run: HashSet::new(), mentions: self.mentioned_files(&messages), call_retries: 0, tool_calls_made: 0 };
         // One context for the whole run, so the task list and `reapply`'s memory last from step to step.
         let cx = self.tool_context(&events);
 
@@ -234,19 +241,33 @@ impl AgentLoop {
             messages.push(assistant);
 
             if tool_calls.is_empty() {
-                if text_mode {
-                    if let Some(feedback) = self.apply_text_actions(&reply_text, steps, &cx, &cancel, &mut state, &events).await {
-                        // Tools ran or some blocks failed: give the model the results and let it go on.
-                        if *cancel.borrow() {
-                            return Ok(self.finish(messages, steps, true, &events));
-                        }
-                        messages.push(Message::text(Role::User, feedback));
+                // A model offered tools that has not called one pastes its edit instead: apply the blocks named for a
+                // file as a text-protocol model's. Once it has used tools, blocks in its text are explanations.
+                let feedback = if text_mode || state.tool_calls_made == 0 {
+                    self.apply_text_actions(&reply_text, steps, &cx, &cancel, &mut state, &events).await
+                } else {
+                    None
+                };
+                if let Some(feedback) = feedback {
+                    // Tools ran or some blocks failed: give the model the results and let it go on.
+                    if *cancel.borrow() {
+                        return Ok(self.finish(messages, steps, true, &events));
+                    }
+                    messages.push(Message::text(Role::User, feedback));
+                    continue;
+                }
+                if !text_mode && state.call_retries < MAX_CALL_RETRIES {
+                    if let Some(name) = attempted_tool_call(&reply_text, |name| self.tools.get(name).is_some()) {
+                        state.call_retries += 1;
+                        let _ = events.send(AgentEvent::Notice { text: format!("The model's call to {name} could not be read; asking it to send the call again.") });
+                        messages.push(Message::text(Role::User, format!("Your reply tried to call {name}, but the call could not be read, so nothing ran. Make the call again with the tool-calling API, or as one JSON object {{\"name\": ..., \"arguments\": {{...}}}} that uses double-quoted strings with newlines written as \\n.")));
                         continue;
                     }
                 }
                 return Ok(self.finish(messages, steps, false, &events));
             }
 
+            state.tool_calls_made += tool_calls.len();
             for call in tool_calls {
                 let (content, is_error) = self.dispatch(&call, &cx, &cancel, &mut state, &events).await;
                 messages.push(ToolResultMessage { tool_call_id: call.id, name: call.name, content, is_error }.into());

@@ -42,8 +42,8 @@ pub fn default_context_window(provider: ProviderKind, model: &str) -> usize {
     let model = model.to_ascii_lowercase();
     match provider {
         ProviderKind::Anthropic => 200_000,
-        // Ollama cuts every request to its num_ctx, 8K unless the model file or server sets more.
-        ProviderKind::Ollama => 8_192,
+        // What Ollama 0.32 loads qwen2.5-coder with (`/api/ps` reports `context_length`); a model file or the server can set another.
+        ProviderKind::Ollama => 32_768,
         _ if model.contains("claude") => 200_000,
         _ if model.contains("gemini") => 1_000_000,
         _ => 128_000,
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn ollama_assumes_its_default_window() {
-        assert_eq!(default_context_window(ProviderKind::Ollama, "qwen2.5-coder"), 8_192);
+        assert_eq!(default_context_window(ProviderKind::Ollama, "qwen2.5-coder"), 32_768);
         assert_eq!(default_context_window(ProviderKind::Anthropic, "claude-sonnet"), 200_000);
     }
 }

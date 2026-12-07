@@ -32,7 +32,7 @@ Events beyond tokens and tool results: `FileChanged` (one tool call's diff and c
 
 #### Tool calls written as text
 
-Local models served through an OpenAI-compatible API (Ollama `qwen2.5-coder`, for one) often answer a request that offers tools with the call as JSON in the reply instead of a structured call. When a reply has no tool calls, `tool_calls::recover_tool_calls` reads such calls (a bare object, a fenced block, `<tool_call>` tags, OpenAI's `tool_calls` shape) for tools the registry knows, and the loop runs them as real calls. Every file path goes through `AgentLoop::resolve_path` first: `@file`, `@root/@file`, placeholder and wrong-folder paths map to the file the user named with `@`, or to the one file with that name.
+Local models served through an OpenAI-compatible API (Ollama `qwen2.5-coder`, for one) often answer a request that offers tools with the call as JSON in the reply instead of a structured call. When a reply has no tool calls, `tool_calls::recover_tool_calls` reads such calls (a bare object, a fenced block, `<tool_call>` tags, OpenAI's `tool_calls` shape) for tools the registry knows, and the loop runs them as real calls. A value that is not quite JSON (a JavaScript backtick string, single or triple quotes, raw newlines in a string, a trailing comma) is repaired once (`tool_calls::relaxed_value`); a reply that still names a known tool without a readable call is answered with a request to resend it, at most `MAX_CALL_RETRIES` times a run (`tool_calls::attempted_tool_call`). A model offered tools that has not called one yet and pastes its edit as a block for a file gets the block applied as a text-protocol model's; once it has called a tool, blocks in its text are explanations. Every file path goes through `AgentLoop::resolve_path` first: `@file`, `@root/@file`, placeholder and wrong-folder paths map to the file the user named with `@`, or to the one file with that name.
 
 #### Models without tool calling
 
@@ -50,7 +50,7 @@ Write paths are resolved without touching the disk and must stay inside the work
 
 ### Context usage
 
-`context_usage::measure` splits a request into System prompt, Tool definitions (or the text protocol), Rules (`## Project instructions` sections), Attached files (the `# Attached context` appendix) and Conversation, at about four characters a token, against `LoopConfig::context_window` (`AgentSettings::effective_context_window`: the setting, or 8K for Ollama, 200K for Anthropic, 128K otherwise). The loop sends it as `AgentEvent::ContextUsage` before every request; the chat's Context Usage popover shows the last one, or an estimate from the system prompt and tool schemas before the first message.
+`context_usage::measure` splits a request into System prompt, Tool definitions (or the text protocol), Rules (`## Project instructions` sections), Attached files (the `# Attached context` appendix) and Conversation, at about four characters a token, against `LoopConfig::context_window` (`AgentSettings::effective_context_window`: the setting, or 32K for Ollama, 200K for Anthropic, 128K otherwise). The loop sends it as `AgentEvent::ContextUsage` before every request; the chat's Context Usage popover shows the last one, or an estimate from the system prompt and tool schemas before the first message.
 
 ### Change tracking
 

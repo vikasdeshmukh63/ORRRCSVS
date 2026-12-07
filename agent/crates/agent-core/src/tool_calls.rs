@@ -1,7 +1,8 @@
 //! Tool calls a model wrote as text instead of making them. Local models served through an OpenAI-compatible API
 //! (Ollama `qwen2.5-coder`, for one) often answer a request that has tools with the call as JSON in the reply:
 //! a bare object, a ```json block, `<tool_call>…</tool_call>`, or OpenAI's own `tool_calls` shape. The loop runs
-//! those like real calls.
+//! those like real calls. The JSON is often not quite JSON (a JavaScript backtick string, single quotes, raw newlines in
+//! a string, a trailing comma), so a value that does not parse is repaired once before it is given up.
 
 use serde_json::{Value, json};
 
@@ -49,14 +50,17 @@ pub fn recover_tool_calls(text: &str, is_tool: impl Fn(&str) -> bool) -> Option<
         let start = at + offset;
         // Only a value that opens with an object key or an object can be a call; skip `{x}` in code quickly.
         let rest = text[start + 1..].trim_start();
-        if !(rest.starts_with('"') || rest.starts_with('{')) {
+        if !(rest.starts_with(['"', '{', '\''])) {
             at = start + 1;
             continue;
         }
         let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
-        match stream.next() {
-            Some(Ok(value)) => {
-                let end = start + stream.byte_offset();
+        let parsed = match stream.next() {
+            Some(Ok(value)) => Some((value, start + stream.byte_offset())),
+            _ => relaxed_value(&text[start..]).map(|(value, length)| (value, start + length)),
+        };
+        match parsed {
+            Some((value, end)) => {
                 let found: Vec<TextToolCall> = calls_from_value(&value).into_iter().filter(|call| is_tool(&call.name)).collect();
                 if found.is_empty() {
                     at = start + 1;
@@ -66,7 +70,7 @@ pub fn recover_tool_calls(text: &str, is_tool: impl Fn(&str) -> bool) -> Option<
                     at = end;
                 }
             }
-            _ => at = start + 1,
+            None => at = start + 1,
         }
     }
     if calls.is_empty() {
@@ -80,6 +84,110 @@ pub fn recover_tool_calls(text: &str, is_tool: impl Fn(&str) -> bool) -> Option<
     }
     remaining.push_str(&text[from..]);
     Some((calls, tidy(&remaining)))
+}
+
+/// The known tool a reply tried to call when no call could be read from it: `"name": "edit_file"` or a
+/// `<tool_call>` tag. The loop asks the model to send the call again.
+pub fn attempted_tool_call(text: &str, is_tool: impl Fn(&str) -> bool) -> Option<String> {
+    let mut rest = text;
+    while let Some(at) = rest.find("\"name\"") {
+        rest = &rest[at + 6..];
+        let value = rest.trim_start().strip_prefix(':').map(str::trim_start).and_then(|value| value.strip_prefix('"'));
+        if let Some(name) = value.and_then(|value| value.split('"').next()) {
+            if is_tool(name) {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    text.contains("<tool_call>").then(|| "a tool".to_owned())
+}
+
+/// The value at the start of `text` read leniently, and the bytes it took: strings in backticks, single or triple quotes,
+/// raw control characters inside strings, unknown escapes, trailing commas and Python's `True`/`False`/`None`.
+fn relaxed_value(text: &str) -> Option<(Value, usize)> {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '{' | '[' => {
+                depth += 1;
+                out.push(ch);
+            }
+            '}' | ']' => {
+                while out.ends_with(|c: char| c.is_whitespace()) {
+                    out.pop();
+                }
+                if out.ends_with(',') {
+                    out.pop();
+                }
+                out.push(ch);
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let value = serde_json::from_str(&out).ok()?;
+                    return Some((value, at + ch.len_utf8()));
+                }
+            }
+            '"' if text[at..].starts_with("\"\"\"") => {
+                chars.next();
+                chars.next();
+                let body_start = at + 3;
+                let close = text[body_start..].find("\"\"\"")?;
+                out.push_str(&serde_json::to_string(text[body_start..body_start + close].trim_start_matches('\n')).ok()?);
+                while chars.peek().is_some_and(|(index, _)| *index < body_start + close + 3) {
+                    chars.next();
+                }
+            }
+            '"' | '\'' | '`' => {
+                let mut body = String::new();
+                loop {
+                    let (_, next) = chars.next()?;
+                    match next {
+                        '\\' => {
+                            let (_, escaped) = chars.next()?;
+                            match escaped {
+                                'n' => body.push('\n'),
+                                't' => body.push('\t'),
+                                'r' => body.push('\r'),
+                                'u' if ch == '"' => {
+                                    let hex: String = (0..4).filter_map(|_| chars.next().map(|(_, c)| c)).collect();
+                                    match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                                        Some(decoded) => body.push(decoded),
+                                        None => {
+                                            body.push_str("\\u");
+                                            body.push_str(&hex);
+                                        }
+                                    }
+                                }
+                                '"' | '\'' | '`' | '\\' | '/' => body.push(escaped),
+                                other => {
+                                    body.push('\\');
+                                    body.push(other);
+                                }
+                            }
+                        }
+                        close if close == ch => break,
+                        other => body.push(other),
+                    }
+                }
+                out.push_str(&serde_json::to_string(&body).ok()?);
+            }
+            'T' if text[at..].starts_with("True") => {
+                out.push_str("true");
+                chars.nth(2);
+            }
+            'F' if text[at..].starts_with("False") => {
+                out.push_str("false");
+                chars.nth(3);
+            }
+            'N' if text[at..].starts_with("None") => {
+                out.push_str("null");
+                chars.nth(2);
+            }
+            other => out.push(other),
+        }
+    }
+    None
 }
 
 /// What is left once the calls are cut out: no `<tool_call>` tags and no fences left empty.
@@ -133,6 +241,27 @@ mod tests {
         assert_eq!(recover_tool_calls(tagged, known).unwrap().0[0].arguments["path"], "a");
         let openai = r#"{"tool_calls": [{"type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"b\"}"}}]}"#;
         assert_eq!(recover_tool_calls(openai, known).unwrap().0[0].arguments["path"], "b");
+    }
+
+    /// qwen2.5-coder's call that did nothing: the edit as a JavaScript template string.
+    #[test]
+    fn near_json_calls_are_repaired() {
+        let reply = "I'll update the page title.\n\n{\"name\": \"edit_file\", \"arguments\": {\n  \"target_file\": \"/index.html\",\n  \"instructions\": \"Change it.\",\n  \"code_edit\": `<title>Digital Twin</title>\\n<!-- ... existing code ... -->`\n}}";
+        let (calls, rest) = recover_tool_calls(reply, known).unwrap();
+        assert_eq!(calls[0].arguments["code_edit"], "<title>Digital Twin</title>\n<!-- ... existing code ... -->");
+        assert_eq!(rest, "I'll update the page title.");
+        let single = "{'name': 'read_file', 'arguments': {'path': 'a.rs',}, 'extra': True}";
+        assert_eq!(recover_tool_calls(single, known).unwrap().0[0].arguments["path"], "a.rs");
+        let raw_newline = "{\"name\": \"edit_file\", \"arguments\": {\"code_edit\": \"line one\nline \\\"two\\\"\"}}";
+        assert_eq!(recover_tool_calls(raw_newline, known).unwrap().0[0].arguments["code_edit"], "line one\nline \"two\"");
+        let triple = "{\"name\": \"edit_file\", \"arguments\": {\"code_edit\": \"\"\"\n<h1>Hi</h1>\n\"\"\"}}";
+        assert_eq!(recover_tool_calls(triple, known).unwrap().0[0].arguments["code_edit"], "<h1>Hi</h1>\n");
+    }
+
+    #[test]
+    fn an_unreadable_call_is_noticed() {
+        assert_eq!(attempted_tool_call("{\"name\": \"edit_file\", \"arguments\": {oops", known).as_deref(), Some("edit_file"));
+        assert_eq!(attempted_tool_call("{\"name\": \"my-package\"}", known), None);
     }
 
     #[test]
