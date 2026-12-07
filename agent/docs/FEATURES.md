@@ -18,12 +18,12 @@ Build these first. Without them there is no real agent.
 |---|---|---|---|
 | A1 | Agent loop | Model → tool_calls → execute → results → repeat; cancel, timeout, max steps | doing |
 | A2 | Provider layer | Pluggable LLM backends (OpenAI-compatible, Anthropic, local/Ollama, etc.); secrets outside the repo (OS keychain / env) | done |
-| A3 | Tool runtime | Typed tools with permissions, streaming progress, structured errors | doing |
+| A3 | Tool runtime | Typed tools with permissions, streaming progress, structured errors. Shipped: `read_file`, `list_dir`, `search`, `edit_file`, `write_file`, `delete_file`, `run_terminal`, `graphify_query`; per-mode tool lists | done |
 | A4 | Context assembly | Rules (`AGENTS*`, project rules), open files, selection, git diff, search hits, graphify hints; stay inside token budget | doing |
 | A5 | Chat panel UI | Secondary side bar **Orca Agent**; in-panel `InputBox` composer (Enter submits; no center QuickInput); streaming tokens and tool cards | doing |
-| A6 | Modes | Ask (read-only) / Agent (edit) / Plan (propose then wait for confirm) | doing |
-| A7 | Edit application | Propose multi-file diffs; apply / reject; undo | doing |
-| A8 | Terminal tool | Run commands with cwd, timeout, output capture; approval policy | doing |
+| A6 | Modes | Ask (read-only) / Agent (edit) / Plan (read-only, replies with a plan). Mode-specific system prompt; write tools are not even offered in Ask and Plan | done |
+| A7 | Edit application | Agent applies edits itself (`edit_file` exact match, CRLF-safe, whitespace-tolerant fallback; `write_file`; `delete_file`); each write is an edit card with its diff; change list with Keep / Undo per file and for all; undo refuses when the file was edited since. Models without tool calling edit through SEARCH/REPLACE blocks. Per-hunk accept is B4 | done |
+| A8 | Terminal tool | Run commands with cwd, timeout, output capture; approval prompt in the chat (Run / Always this run / Deny), CLI asks on the terminal | done |
 | A9 | Session persistence | Save / resume threads; export transcript | doing |
 | A10 | Settings | Model, API base URL, keys, tool allowlists, step/token budgets | done |
 
@@ -41,7 +41,7 @@ Features users expect from Cursor / Copilot-class products.
 | B2 | Inline completion | Ghost-text completions; separable from the agent loop | todo |
 | B3 | @-mentions | `@` in Agent chat shows matching file suggestions; Tab/Enter insert `@path`; attachments load into the turn | doing |
 | B4 | Apply / accept hunks | Per-hunk accept in multi-file patches | todo |
-| B5 | Checkpoints / restore | Snapshot before an agent wave; one-click rewind | doing |
+| B5 | Checkpoints / restore | Snapshot before an agent wave; one-click rewind. Per-file undo is in the change list (A7); `.orca/checkpoints` keeps a snapshot per edit | doing |
 | B6 | Rules system | User + project + glob-scoped rules (align with `.cursor/rules` and `AGENTS*.md`) | todo |
 | B7 | MCP client | Connect MCP servers; expose tools to the agent (VSRustium left MCP out) | todo |
 | B8 | Subagents | Parallel explore / test / review workers with scoped tools | todo |
@@ -173,3 +173,4 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 | 2026-12-03 | Agent chat `@` mention popup: fuzzy file matches above the in-panel composer |
 | 2026-12-03 | Phase 4 start: `@file` mentions, inline edit command, `.orca/checkpoints` + restore picker |
 | 2026-12-04 | Real providers + Agent Settings panel: OpenAI / Anthropic / OpenCode / Ollama / custom; OS secret store for keys (A2/A10) |
+| 2026-12-07 | Agent writes and tracks changes (A3/A6/A7/A8): `edit_file` / `write_file` / `delete_file` / `list_dir`; `ChangeTracker` with diff, keep and undo; edit cards, change list, approval prompt and Stop in the chat; SEARCH/REPLACE protocol for models without tool calling; mode-aware system prompt |

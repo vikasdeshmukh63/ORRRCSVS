@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::fs;
 
 use crate::error::AgentResult;
+use crate::mode::AgentMode;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AssembledContext {
@@ -31,6 +32,8 @@ pub struct TurnHints {
     pub active_file: Option<String>,
     pub selection_path: Option<String>,
     pub selection_text: Option<String>,
+    /// The chat mode, so the prompt can say what the agent may do.
+    pub mode: Option<AgentMode>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,7 +57,7 @@ impl ContextAssembler {
     }
 
     pub async fn assemble_with_hints(&self, hints: &TurnHints) -> AgentResult<AssembledContext> {
-        let mut body = String::from(system_preamble());
+        let mut body = system_preamble(hints.mode);
         body.push_str(&self.environment_block(hints));
 
         let mut sources = Vec::new();
@@ -180,11 +183,37 @@ impl ContextAssembler {
     }
 }
 
-fn system_preamble() -> &'static str {
-    "You are Orca Agent in ORRRCSVS (a VSRustium soft fork). Prefer the `agent/` overlay. \
-Do not put secrets in files. Treat `native/`, `port/`, and `upstream/` as protected unless the user \
-explicitly asks to change them. Be concise; use tools when they help; reply in Markdown.\n\n"
+fn system_preamble(mode: Option<AgentMode>) -> String {
+    let mut text = String::from(
+        "You are Orca Agent in ORRRCSVS (a VSRustium soft fork). Prefer the `agent/` overlay. Do not put secrets in files. Treat `native/`, `port/`, and `upstream/` as protected unless the user explicitly asks to change them. Be concise and reply in Markdown.
+
+",
+    );
+    text.push_str(match mode.unwrap_or(AgentMode::Agent) {
+        AgentMode::Agent => AGENT_GUIDE,
+        AgentMode::Ask => ASK_GUIDE,
+        AgentMode::Plan => PLAN_GUIDE,
+    });
+    text.push_str("
+
+");
+    text
 }
+
+const AGENT_GUIDE: &str = "## How to work
+You are an agent with tools: when the user asks for a change, make it, do not just describe it.
+- Look before you edit: `list_dir`, `search` and `read_file` first. Never guess what a file contains.
+- Change existing files with `edit_file` (a small `old_string` that is unique in the file, copied exactly). Use `write_file` only for new files or a full rewrite, and `delete_file` to remove a file.
+- Do not paste code into the chat for the user to apply. Apply it with the tools, then say in a sentence or two what you changed and why.
+- Keep changes focused: no reformatting or renaming beyond the task. Match the surrounding style.
+- Every edit is shown to the user as a diff they can keep or undo. `run_terminal` asks the user first, so use it for checks (build, tests) when it helps, not for editing files.
+- Keep going until the task is done, then stop with a short summary.";
+
+const ASK_GUIDE: &str = "## Mode: Ask
+You can not change files in this mode. Answer questions about the code from the context you were given. When code is the answer, show it in a fenced block and tell the user to switch to Agent mode to have it applied.";
+
+const PLAN_GUIDE: &str = "## Mode: Plan
+Explore with the read-only tools (`list_dir`, `search`, `read_file`), then reply with a concise numbered plan: the files to change and what changes in each, and any risk or question. Do not edit files in this mode; the user switches to Agent mode to apply the plan.";
 
 fn chrono_date() -> String {
     // Avoid a chrono dependency: local YYYY-MM-DD via the process.

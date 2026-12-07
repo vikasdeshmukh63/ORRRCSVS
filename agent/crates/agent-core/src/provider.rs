@@ -18,11 +18,19 @@ pub struct ChatRequest {
 pub enum ProviderStream {
     Delta(String),
     Finished(Message),
+    /// The model rejected tool schemas. Nothing was generated; the caller should ask again without tools
+    /// (the loop switches to the text edit protocol).
+    ToolsUnsupported,
 }
 
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn complete(&self, request: ChatRequest) -> AgentResult<BoxStream<'static, AgentResult<ProviderStream>>>;
+
+    /// Whether `model` accepts tool schemas. A provider that has learned otherwise (a rejected request) says no.
+    fn supports_tools(&self, _model: &str) -> bool {
+        true
+    }
 }
 
 /// Deterministic provider for tests and offline demos.
@@ -129,14 +137,40 @@ impl Provider for OpenAiCompatibleProvider {
         // Ollama (and some local gateways) 400 when `tools` is sent for models without tool support.
         // Omit tools when empty; if the API still rejects tools, retry once without them.
         let with_tools = !request.tools.is_empty();
+        if with_tools && !self.supports_tools(&model) {
+            return Ok(Box::pin(stream::iter(vec![Ok(ProviderStream::ToolsUnsupported)])));
+        }
         match self.chat_completion(&model, &messages, with_tools.then_some(request.tools.as_slice())).await {
             Ok(payload) => openai_completion_stream(payload),
             Err(error) if with_tools && tools_unsupported(&error.to_string()) => {
-                let payload = self.chat_completion(&model, &messages, None).await?;
-                openai_completion_stream(payload)
+                // Remember it, and tell the loop instead of quietly answering without tools: the loop
+                // then switches to the text edit protocol so the agent can still change files.
+                self.remember_no_tools(&model);
+                Ok(Box::pin(stream::iter(vec![Ok(ProviderStream::ToolsUnsupported)])))
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn supports_tools(&self, model: &str) -> bool {
+        let model = if model.is_empty() { self.model.as_str() } else { model };
+        !no_tool_models().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&self.tools_key(model))
+    }
+}
+
+/// Models that answered "does not support tools", for the life of the process: one failed request per model, not per run.
+fn no_tool_models() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static MODELS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    MODELS.get_or_init(Default::default)
+}
+
+impl OpenAiCompatibleProvider {
+    fn tools_key(&self, model: &str) -> String {
+        format!("{}|{model}", self.base_url)
+    }
+
+    fn remember_no_tools(&self, model: &str) {
+        no_tool_models().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(self.tools_key(model));
     }
 }
 

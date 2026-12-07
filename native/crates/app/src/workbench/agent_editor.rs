@@ -81,7 +81,8 @@ impl Workbench {
         self.agent_chat.lines.push(ChatLine {
             role: "system".into(),
             text: format!("Attached {mention} ({} lines). Continue in the panel composer.", ctx.line_count).into(),
-        });
+..Default::default()
+});
         // Prefill the in-panel composer (right AuxiliaryBar) — not center QuickInput.
         self.edit_agent_chat_input(
             |input| {
@@ -128,7 +129,8 @@ impl Workbench {
         self.agent_chat.lines.push(ChatLine {
             role: "you".into(),
             text: format!("Inline edit `{}`: {instruction}", ctx.relative).into(),
-        });
+..Default::default()
+});
         self.agent_chat.status = "Inline edit…".into();
         cx.notify();
 
@@ -240,14 +242,16 @@ impl Workbench {
                                     workbench.agent_chat.lines.push(ChatLine {
                                         role: "agent".into(),
                                         text: format!("Applied inline edit to `{relative_ui}` ({} chars).", replacement.len()).into(),
-                                    });
+..Default::default()
+});
                                     workbench.agent_chat.status = "Inline edit applied".into();
                                     workbench.notify(Notification::new(Severity::Info, "Inline edit applied."));
                                 } else {
                                     workbench.agent_chat.lines.push(ChatLine {
                                         role: "error".into(),
                                         text: "Editor rejected the edit.".into(),
-                                    });
+..Default::default()
+});
                                 }
                             } else {
                                 workbench.notify_error("Active editor changed; inline edit cancelled.");
@@ -255,7 +259,7 @@ impl Workbench {
                         }
                     }
                     Some(Err(error)) => {
-                        workbench.agent_chat.lines.push(ChatLine { role: "error".into(), text: error.into() });
+                        workbench.agent_chat.lines.push(ChatLine { role: "error".into(), text: error.into(), ..Default::default() });
                         workbench.agent_chat.status = "Inline edit failed".into();
                     }
                     None => {
@@ -321,7 +325,8 @@ impl Workbench {
                                 workbench.agent_chat.lines.push(ChatLine {
                                     role: "system".into(),
                                     text: format!("Restored checkpoint: {label}").into(),
-                                });
+..Default::default()
+});
                                 workbench.notify(Notification::new(Severity::Info, format!("Restored {label}")));
                                 cx.notify();
                             });

@@ -1,8 +1,12 @@
 //! Typed tools with JSON schemas for the provider and a shared execution context.
 
 mod apply_patch;
+mod delete_file;
 mod echo;
+mod edit_file;
+mod fs_util;
 mod graphify_query;
+mod list_dir;
 mod read_file;
 mod run_terminal;
 mod search;
@@ -13,14 +17,20 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tokio::sync::broadcast;
 
+use crate::changes::ChangeTracker;
 use crate::error::AgentError;
+use crate::loop_::AgentEvent;
 use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 
-pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool};
+pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool, WriteFileTool};
+pub use delete_file::{DeleteFileArgs, DeleteFileTool};
 pub use echo::EchoTool;
+pub use edit_file::{EditFileArgs, EditFileTool};
 pub use graphify_query::{GraphifyQueryArgs, GraphifyQueryTool};
+pub use list_dir::{ListDirArgs, ListDirTool};
 pub use read_file::{ReadFileArgs, ReadFileTool};
 pub use run_terminal::{RunTerminalArgs, RunTerminalTool};
 pub use search::{SearchArgs, SearchTool};
@@ -63,8 +73,12 @@ pub struct ToolContext {
     /// When false, `run_terminal` refuses to start (approval not granted).
     pub terminal_approved: bool,
     pub path_policy: PathPolicy,
-    /// When true, `apply_patch` snapshots the target file into `.orca/checkpoints` before writing.
+    /// When true, file-writing tools snapshot the target file into `.orca/checkpoints` before writing.
     pub auto_checkpoint: bool,
+    /// Every write is recorded here so the host can show, keep or undo the agent's changes.
+    pub changes: ChangeTracker,
+    /// Where tools report `FileChanged`; `None` outside a running loop.
+    pub events: Option<broadcast::Sender<AgentEvent>>,
 }
 
 impl ToolContext {
@@ -75,6 +89,8 @@ impl ToolContext {
             terminal_approved: false,
             path_policy: PathPolicy::default(),
             auto_checkpoint: true,
+            changes: ChangeTracker::new(),
+            events: None,
         }
     }
 
@@ -106,6 +122,11 @@ pub trait Tool: Send + Sync {
     fn parameters_schema(&self) -> Value;
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError>;
+
+    /// A hidden tool still runs when called by name but is not offered to the model (legacy aliases).
+    fn hidden(&self) -> bool {
+        false
+    }
 
     fn definition(&self) -> Value {
         serde_json::json!({
@@ -140,15 +161,32 @@ impl ToolRegistry {
     pub fn definitions(&self) -> Vec<Value> {
         let mut names: Vec<_> = self.tools.keys().cloned().collect();
         names.sort();
-        names.into_iter().filter_map(|name| self.tools.get(&name).map(|tool| tool.definition())).collect()
+        names.into_iter().filter_map(|name| self.tools.get(&name)).filter(|tool| !tool.hidden()).map(|tool| tool.definition()).collect()
     }
 
-    /// Default MVP tool set including search and graphify_query.
+    /// The tools offered to the model in `mode`: hidden aliases and tools the mode would refuse are left out.
+    pub fn definitions_for(&self, mode: AgentMode) -> Vec<Value> {
+        let mut names: Vec<_> = self.tools.keys().cloned().collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter(|name| mode.allows(name))
+            .filter_map(|name| self.tools.get(&name))
+            .filter(|tool| !tool.hidden())
+            .map(|tool| tool.definition())
+            .collect()
+    }
+
+    /// Default tool set: read, search, list, edit, write, delete, terminal, graphify.
     pub fn mvp() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(EchoTool));
         registry.register(Arc::new(ReadFileTool));
+        registry.register(Arc::new(ListDirTool));
         registry.register(Arc::new(SearchTool));
+        registry.register(Arc::new(EditFileTool));
+        registry.register(Arc::new(WriteFileTool));
+        registry.register(Arc::new(DeleteFileTool));
         registry.register(Arc::new(ApplyPatchTool));
         registry.register(Arc::new(RunTerminalTool));
         registry.register(Arc::new(GraphifyQueryTool));

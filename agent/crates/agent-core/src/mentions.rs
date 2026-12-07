@@ -1,6 +1,6 @@
 //! @-mentions (B3): pull `@path` tokens from user text into prompt attachments.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tokio::fs;

@@ -22,10 +22,16 @@ impl AgentMode {
     /// Whether the tool may run in this mode without an extra confirmation gate.
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
-            Self::Ask => matches!(tool_name, "read_file" | "echo" | "search" | "graphify_query"),
+            Self::Ask => READ_TOOLS.contains(&tool_name),
             Self::Agent => true,
-            // Plan may call read/search tools; apply_patch / run_terminal wait for confirm (enforced by the host).
-            Self::Plan => !matches!(tool_name, "apply_patch" | "run_terminal"),
+            // Plan may read and search; anything that writes or runs commands waits for the user to leave Plan.
+            Self::Plan => !WRITE_TOOLS.contains(&tool_name),
         }
     }
 }
+
+/// Tools that only read.
+pub const READ_TOOLS: &[&str] = &["read_file", "list_dir", "search", "graphify_query", "echo"];
+
+/// Tools that change files or run commands.
+pub const WRITE_TOOLS: &[&str] = &["edit_file", "write_file", "apply_patch", "delete_file", "run_terminal"];

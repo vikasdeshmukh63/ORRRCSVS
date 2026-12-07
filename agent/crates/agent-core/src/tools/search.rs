@@ -25,7 +25,7 @@ fn default_max_matches() -> usize {
 
 pub struct SearchTool;
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "upstream", "graphify-out", ".orca"];
+pub(super) const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "upstream", "graphify-out", ".orca"];
 
 #[async_trait]
 impl Tool for SearchTool {

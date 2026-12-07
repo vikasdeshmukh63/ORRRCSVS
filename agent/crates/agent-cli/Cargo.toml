@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 agent-core = { path = "../agent-core" }
 anyhow.workspace = true
+async-trait.workspace = true
 clap = { version = "4", features = ["derive"] }
 futures.workspace = true
 serde.workspace = true

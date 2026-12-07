@@ -1,6 +1,6 @@
 //! Lightweight Markdown → GPUI elements for the Orca Agent chat transcript.
 
-use gpui::{AnyElement, FontWeight, HighlightStyle, IntoElement, ParentElement, Rgba, SharedString, Styled, StyledText, div, prelude::FluentBuilder, px};
+use gpui::{AnyElement, FontWeight, HighlightStyle, IntoElement, ParentElement, Rgba, SharedString, Styled, StyledText, div, px};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// Render a chat message body as Markdown (headings, lists, code, emphasis). Falls back to plain text on empty.

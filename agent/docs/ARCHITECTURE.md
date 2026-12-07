@@ -24,11 +24,25 @@ Do **not** add `agent-core` to the root `native/` workspace yet; that stays a de
 
 ### Loop shape
 
-`AgentLoop::run` takes messages + a cancel `watch` + a `broadcast` of `AgentEvent`, then: provider stream → assistant message → tool_calls → execute under `ToolContext` (workspace root, mode, terminal approval, path policy) → append tool results → repeat until no tools, cancel, or step budget.
+`AgentLoop::run` takes messages + a cancel `watch` + a `broadcast` of `AgentEvent`, then: provider stream → assistant message → tool_calls → execute under `ToolContext` (workspace root, mode, terminal approval, path policy, `ChangeTracker`, event sender) → append tool results → repeat until no tools, cancel, or step budget.
+
+Only the tools a mode allows are offered to the model (`ToolRegistry::definitions_for`), so Ask and Plan never see a write tool. `run_terminal` goes through the `Approver` in `LoopConfig` before it runs (`ChannelApprover` hands the question to the chat panel; `AutoApprove` is for tests).
+
+Events beyond tokens and tool results: `FileChanged` (one tool call's diff and counts), `ApprovalRequested`, `Notice` (for example, the model can not call tools).
+
+#### Models without tool calling
+
+When a provider rejects tool schemas (`ProviderStream::ToolsUnsupported`, remembered per model for the process), the loop does not drop to plain chat. In Agent mode it adds the SEARCH/REPLACE protocol (`text_edit`) to the system prompt, parses the blocks of each reply and runs them as `edit_file` / `write_file` calls, so permissions, the protected-path policy and change tracking apply unchanged. A block that fails (the SEARCH text is not in the file) goes back to the model as feedback and the loop continues.
 
 ### MVP tools
 
-`echo`, `read_file`, `search`, `apply_patch` (full-file write), `run_terminal` (needs `terminal_approved`), `graphify_query` (requires `graphify-out/graph.json`). Paths stay under the workspace root. Ask mode allows read/search/graphify only. `PathPolicy` warns or blocks writes under `native/`, `port/`, `upstream/`, `.git/`.
+Read: `read_file`, `list_dir`, `search`, `graphify_query` (requires `graphify-out/graph.json`), `echo`. Write: `edit_file` (replace a unique `old_string`; CRLF files stay CRLF; indentation drift tolerated when the match is still unique), `write_file` (create or replace; keeps a CRLF file CRLF), `delete_file`, and `run_terminal` (asks the user first). `apply_patch` is the old name of `write_file`: hidden from the model, still callable by name.
+
+Write paths are resolved without touching the disk and must stay inside the workspace (`..`, absolute paths and symlinks are refused). `PathPolicy` warns or blocks writes under `native/`, `port/`, `upstream/`, `.git/`.
+
+### Change tracking
+
+`ChangeTracker` is a shared handle on the files the agent wrote: the text before its first edit and the text now. It gives the net change per file (`list`), a unified diff (`diff`), `keep` (accept, drop from the list) and `undo` (restore the original; refuses when the file no longer holds what the agent wrote, unless forced). `diff` is a small in-crate line diff, so the overlay adds no dependency to `native/Cargo.lock`.
 
 ### Providers
 
@@ -75,6 +89,7 @@ Commands: `orr.workbench.action.openAgentChat`, `orr.workbench.action.askAgent`,
 | Mentions | `agent-core` `mentions` | Parse `@path`, load attachments into the turn |
 | Checkpoints | `agent-core` `checkpoint` + `apply_patch` auto-snapshot | `.orca/checkpoints/<id>/`; restore via Command Palette |
 | Inline edit | `workbench/agent_editor.rs` | Selection → instruction → in-process rewrite → `execute_edits` |
+| Edit cards, change list, approvals, Stop | `workbench/agent_chat_changes.rs` | A card per file write (path, +/-, diff; click opens the file), a change list with Keep / Undo, the command approval prompt, Stop for a running turn |
 
 Commands: `orr.workbench.action.inlineEdit`, `orr.workbench.action.attachActiveFileToAgent`, `orr.workbench.action.restoreAgentCheckpoint`.
 

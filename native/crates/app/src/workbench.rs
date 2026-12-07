@@ -82,6 +82,7 @@ mod icon_select_box;
 mod settings_import;
 mod graphify;
 mod agent_chat;
+mod agent_chat_changes;
 mod agent_chat_md;
 mod agent_editor;
 mod agent_secrets;

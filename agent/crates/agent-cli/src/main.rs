@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_core::{
-    AgentEvent, AgentLoop, AgentMode, AgentSettings, ContextAssembler, LoopConfig, Message, MockProvider, OpenAiCompatibleProvider, Provider, Role, ToolRegistry,
+    AgentEvent, AgentLoop, AgentMode, AgentSettings, ApprovalRequest, Approver, ChangeTracker, ContextAssembler, Decision, LoopConfig, Message, MockProvider,
+    OpenAiCompatibleProvider, Provider, Role, ToolRegistry, TurnHints,
 };
 use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
 use clap::{Parser, ValueEnum};
 use tokio::sync::{broadcast, watch};
 
@@ -63,6 +65,35 @@ impl From<ModeArg> for AgentMode {
     }
 }
 
+/// Asks on the terminal before a command runs: `y` once, `a` for the rest of the run, anything else denies.
+struct StdinApprover;
+
+#[async_trait]
+impl Approver for StdinApprover {
+    async fn approve(&self, request: ApprovalRequest) -> Decision {
+        tokio::task::spawn_blocking(move || {
+            eprint!("
+Run `{}`? [y]es / [a]lways this run / [N]o: ", request.summary);
+            let _ = io::stderr().flush();
+            let mut answer = String::new();
+            let _ = io::stdin().read_line(&mut answer);
+            match answer.trim().to_ascii_lowercase().as_str() {
+                "y" | "yes" => Decision::Allow,
+                "a" | "always" => Decision::AllowForRun,
+                _ => Decision::Deny,
+            }
+        })
+        .await
+        .unwrap_or(Decision::Deny)
+    }
+}
+
+async fn system_prompt(workspace: &std::path::Path, token_budget: usize, mode: AgentMode) -> Result<String> {
+    let hints = TurnHints { mode: Some(mode), ..TurnHints::default() };
+    let assembled = ContextAssembler::new(workspace, token_budget).assemble_with_hints(&hints).await.context("assemble context")?;
+    Ok(assembled.system)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -103,15 +134,17 @@ async fn main() -> Result<()> {
     config.max_steps = settings.max_steps;
     config.terminal_approved = args.approve_terminal;
     config.path_policy = settings.path_policy.clone();
+    let changes = ChangeTracker::new();
+    config.changes = changes.clone();
+    if !args.approve_terminal && !args.json_events {
+        config.approver = Some(Arc::new(StdinApprover));
+    }
 
     let agent = AgentLoop::new(provider, ToolRegistry::mvp(), config);
-    let system = ContextAssembler::new(&workspace, settings.context_token_budget)
-        .assemble()
-        .await
-        .context("assemble context")?;
 
     if let Some(prompt) = args.prompt {
-        run_turn(&agent, &system.system, prompt, args.json_events).await?;
+        let system = system_prompt(&workspace, settings.context_token_budget, args.mode.into()).await?;
+        run_turn(&agent, &system, prompt, args.json_events, &changes).await?;
         return Ok(());
     }
 
@@ -159,6 +192,10 @@ async fn main() -> Result<()> {
         turn_config.max_steps = settings.max_steps;
         turn_config.terminal_approved = args.approve_terminal;
         turn_config.path_policy = settings.path_policy.clone();
+        turn_config.changes = changes.clone();
+        if !args.approve_terminal {
+            turn_config.approver = Some(Arc::new(StdinApprover));
+        }
         let turn = AgentLoop::new(
             if args.mock {
                 Arc::new(MockProvider { model: settings.model.clone() }) as Arc<dyn Provider>
@@ -172,12 +209,13 @@ async fn main() -> Result<()> {
             ToolRegistry::mvp(),
             turn_config,
         );
-        run_turn(&turn, &system.system, line.to_owned(), false).await?;
+        let system = system_prompt(&workspace, settings.context_token_budget, mode).await?;
+        run_turn(&turn, &system, line.to_owned(), false, &changes).await?;
     }
     Ok(())
 }
 
-async fn run_turn(agent: &AgentLoop, system: &str, prompt: String, json_events: bool) -> Result<()> {
+async fn run_turn(agent: &AgentLoop, system: &str, prompt: String, json_events: bool, changes: &ChangeTracker) -> Result<()> {
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let _ = cancel_tx; // cancel reserved for Ctrl-C later
     let (events_tx, mut events_rx) = broadcast::channel(256);
@@ -208,6 +246,14 @@ async fn run_turn(agent: &AgentLoop, system: &str, prompt: String, json_events: 
     let (outcome, _) = tokio::join!(runner, printer);
     let outcome = outcome.context("agent loop")?;
     if !json_events {
+        let files = changes.list();
+        if !files.is_empty() {
+            eprintln!("
+Changed {} file(s) (undo with git checkout, or .orca/checkpoints):", files.len());
+            for file in files {
+                eprintln!("  {} {} +{} -{}", file.kind.label(), file.path, file.added, file.removed);
+            }
+        }
         if let Some(last) = outcome.messages.iter().rev().find(|message| message.role == Role::Assistant) {
             if !last.plain_text().is_empty() {
                 println!("{}", last.plain_text());
@@ -232,6 +278,9 @@ fn print_human(event: &AgentEvent) {
                 eprintln!("✓ {name}: {preview}");
             }
         }
+        AgentEvent::FileChanged { path, kind, added, removed, .. } => eprintln!("± {} {path} (+{added} -{removed})", kind.label()),
+        AgentEvent::ApprovalRequested { name, summary, .. } => eprintln!("? {name} wants to run: {summary}"),
+        AgentEvent::Notice { text } => eprintln!("note: {text}"),
         AgentEvent::Error { message } => eprintln!("error: {message}"),
         AgentEvent::Assistant { .. } | AgentEvent::Done { .. } => {}
     }

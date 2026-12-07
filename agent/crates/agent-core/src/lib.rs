@@ -6,8 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+mod approval;
+mod changes;
 mod checkpoint;
 mod context;
+mod diff;
 mod error;
 mod loop_;
 mod mentions;
@@ -17,11 +20,15 @@ mod policy;
 mod provider;
 mod session;
 mod settings;
+mod text_edit;
 mod tools;
 mod types;
 
+pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Decision, PendingApproval, approval_channel};
+pub use changes::{ChangeKind, ChangeSummary, ChangeTracker};
 pub use checkpoint::{CheckpointId, CheckpointMeta, CheckpointStore};
 pub use context::{AssembledContext, ContextAssembler, ContextSource, TurnHints};
+pub use diff::{DiffStats, diff_stats, unified_diff};
 pub use error::{AgentError, AgentResult};
 pub use loop_::{AgentEvent, AgentLoop, LoopConfig, LoopOutcome};
 pub use mentions::{format_attachments, load_mentions, parse_at_paths, MentionAttachment};
@@ -31,9 +38,11 @@ pub use policy::{PathPolicy, ProtectedAction};
 pub use provider::{AnthropicProvider, ChatRequest, MockProvider, OpenAiCompatibleProvider, Provider, ProviderStream};
 pub use session::{Session, SessionId, ThreadStore};
 pub use settings::{AgentSettings, ProviderKind};
+pub use text_edit::{TextEdit, parse_text_edits};
 pub use tools::{
-    ApplyPatchArgs, ApplyPatchTool, EchoTool, GraphifyQueryArgs, GraphifyQueryTool, ReadFileArgs, ReadFileTool, RunTerminalArgs, RunTerminalTool, SearchArgs,
-    SearchTool, Tool, ToolContext, ToolError, ToolOutcome, ToolRegistry,
+    ApplyPatchArgs, ApplyPatchTool, DeleteFileArgs, DeleteFileTool, EchoTool, EditFileArgs, EditFileTool, GraphifyQueryArgs, GraphifyQueryTool, ListDirArgs,
+    ListDirTool, ReadFileArgs, ReadFileTool, RunTerminalArgs, RunTerminalTool, SearchArgs, SearchTool, Tool, ToolContext, ToolError, ToolOutcome, ToolRegistry,
+    WriteFileTool,
 };
 pub use types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};
 
@@ -43,6 +52,10 @@ mod mode_tests {
 
     #[test]
     fn ask_mode_is_read_only() {
+        assert!(AgentMode::Ask.allows("list_dir"));
+        assert!(!AgentMode::Ask.allows("edit_file"));
+        assert!(!AgentMode::Ask.allows("write_file"));
+        assert!(!AgentMode::Ask.allows("delete_file"));
         assert!(AgentMode::Ask.allows("read_file"));
         assert!(AgentMode::Ask.allows("echo"));
         assert!(AgentMode::Ask.allows("search"));
@@ -53,7 +66,7 @@ mod mode_tests {
 
     #[test]
     fn agent_mode_allows_all_mvp_tools() {
-        for name in ["echo", "read_file", "search", "apply_patch", "run_terminal", "graphify_query"] {
+        for name in ["echo", "read_file", "list_dir", "search", "edit_file", "write_file", "delete_file", "apply_patch", "run_terminal", "graphify_query"] {
             assert!(AgentMode::Agent.allows(name), "{name}");
         }
     }
@@ -62,7 +75,9 @@ mod mode_tests {
     fn plan_mode_blocks_writes() {
         assert!(AgentMode::Plan.allows("read_file"));
         assert!(AgentMode::Plan.allows("search"));
-        assert!(!AgentMode::Plan.allows("apply_patch"));
-        assert!(!AgentMode::Plan.allows("run_terminal"));
+        assert!(AgentMode::Plan.allows("list_dir"));
+        for name in ["apply_patch", "edit_file", "write_file", "delete_file", "run_terminal"] {
+            assert!(!AgentMode::Plan.allows(name), "{name}");
+        }
     }
 }

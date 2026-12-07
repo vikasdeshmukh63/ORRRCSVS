@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use agent_core::{AgentEvent, AgentLoop, AgentMode, ContextAssembler, LoopConfig, Message, Role, ToolRegistry, TurnHints};
+use agent_core::{
+    AgentEvent, AgentLoop, AgentMode, ChangeKind, ChangeSummary, ChangeTracker, ContextAssembler, LoopConfig, Message, PendingApproval, Role, ToolRegistry, TurnHints,
+    approval_channel,
+};
 use config::configuration::Overrides;
 use futures::StreamExt;
 use gpui::{
@@ -19,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
 use super::Workbench;
+use super::agent_chat_changes::EditCard;
 use super::agent_chat_md;
 use super::agent_settings::{self, AgentSettingsForm, OPEN_AGENT_SETTINGS_COMMAND};
 use super::input_box_view::{InputId, InputLook, InputView};
@@ -42,10 +46,12 @@ pub(crate) const CLEAR_AGENT_COMMAND: &str = "orr.workbench.action.clearAgentCha
 
 static AGENT_RUNNING: AtomicBool = AtomicBool::new(false);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ChatLine {
     pub role: SharedString,
     pub text: SharedString,
+    /// Set on `edit` lines: the file write the line stands for.
+    pub edit: Option<EditCard>,
 }
 
 /// Active `@path` token under the caret + filtered file matches.
@@ -78,6 +84,14 @@ pub(crate) struct AgentChat {
     /// Transcript scroll; stick to bottom while the user hasn't scrolled away.
     pub scroll: ScrollHandle,
     pub stick_to_bottom: bool,
+    /// Every file the agent wrote this session; shared with the running loop.
+    pub changes: ChangeTracker,
+    /// `changes.list()`, cached: refreshed when it changes, never computed while rendering.
+    pub change_list: Vec<ChangeSummary>,
+    /// A command the loop is waiting to run; answered from the approval card.
+    pub pending_approval: Option<PendingApproval>,
+    /// Stops the running turn.
+    pub cancel: Option<watch::Sender<bool>>,
 }
 
 impl AgentChat {
@@ -97,6 +111,10 @@ impl AgentChat {
             settings: AgentSettingsForm::new(cx),
             scroll: ScrollHandle::new(),
             stick_to_bottom: true,
+            changes: ChangeTracker::new(),
+            change_list: Vec::new(),
+            pending_approval: None,
+            cancel: None,
         }
     }
 }
@@ -140,8 +158,16 @@ enum UiUpdate {
     Token(String),
     ToolStarted(String),
     ToolFinished { name: String, content: String, is_error: bool },
+    FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
+    Notice(String),
+    Approval(PendingApproval),
     Done,
     Error(String),
+}
+
+/// Tools whose success is shown as an edit card instead of a tool line.
+fn is_edit_tool(name: &str) -> bool {
+    matches!(name, "edit_file" | "write_file" | "apply_patch" | "delete_file")
 }
 
 impl Workbench {
@@ -487,7 +513,7 @@ impl Workbench {
             }
         }
 
-        self.agent_chat.lines.push(ChatLine { role: "you".into(), text: display.into() });
+        self.agent_chat.lines.push(ChatLine { role: "you".into(), text: display.into(), ..Default::default() });
         self.agent_chat.streaming.clear();
         self.agent_chat.status = "Thinking…".into();
         self.agent_chat.stick_to_bottom = true;
@@ -495,12 +521,16 @@ impl Workbench {
         cx.notify();
 
         let mode = self.agent_chat.mode.to_core();
+        hints.mode = Some(mode);
         let root = root.to_path_buf();
         let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded::<UiUpdate>();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.agent_chat.cancel = Some(cancel_tx);
+        let changes = self.agent_chat.changes.clone();
 
         thread::Builder::new()
             .name("orca-agent-loop".into())
-            .spawn(move || run_agent_thread(root, user_home, mode, send_prompt, hints, ui_tx))
+            .spawn(move || run_agent_thread(root, user_home, mode, send_prompt, hints, changes, cancel_rx, ui_tx))
             .expect("spawn agent thread");
 
         cx.spawn_in(window, async move |workbench, cx| {
@@ -515,30 +545,48 @@ impl Workbench {
                         }
                         UiUpdate::ToolStarted(name) => {
                             workbench.flush_streaming_assistant();
-                            workbench.agent_chat.lines.push(ChatLine { role: "tool".into(), text: format!("→ {name}").into() });
-                            workbench.agent_chat.status = format!("Tool {name}…").into();
-                            workbench.scroll_agent_chat_to_bottom();
+                            workbench.agent_chat.status = format!("Running {name}…").into();
                         }
                         UiUpdate::ToolFinished { name, content, is_error } => {
-                            let preview: String = content.chars().take(80).collect();
-                            let mark = if is_error { "failed" } else { "ok" };
-                            workbench.agent_chat.lines.push(ChatLine {
-                                role: "tool".into(),
-                                text: format!("{name} · {mark} · {preview}").into(),
-                            });
+                            // A successful write is already an edit card; everything else gets one quiet line.
+                            let quiet = is_edit_tool(&name) && !is_error && !content.contains("no net change");
+                            if !quiet {
+                                let first_line = content.lines().next().unwrap_or("");
+                                let preview: String = first_line.chars().take(120).collect();
+                                let role = if is_error { "tool_error" } else { "tool" };
+                                workbench.agent_chat.lines.push(ChatLine { role: role.into(), text: format!("{name} · {preview}").into(), ..Default::default() });
+                            }
+                            workbench.agent_chat.status = "Thinking…".into();
+                            workbench.scroll_agent_chat_to_bottom();
+                        }
+                        UiUpdate::FileChanged { path, kind, added, removed, diff } => {
+                            workbench.flush_streaming_assistant();
+                            let card = EditCard { path: path.clone().into(), kind, added, removed, diff: diff.into() };
+                            workbench.agent_chat.lines.push(ChatLine { role: "edit".into(), text: path.into(), edit: Some(card) });
+                            workbench.agent_refresh_changes();
+                            workbench.scroll_agent_chat_to_bottom();
+                        }
+                        UiUpdate::Notice(text) => {
+                            workbench.agent_chat.lines.push(ChatLine { role: "system".into(), text: text.into(), ..Default::default() });
+                            workbench.scroll_agent_chat_to_bottom();
+                        }
+                        UiUpdate::Approval(pending) => {
+                            workbench.flush_streaming_assistant();
+                            workbench.agent_chat.status = "Waiting for your approval…".into();
+                            workbench.agent_chat.pending_approval = Some(pending);
                             workbench.scroll_agent_chat_to_bottom();
                         }
                         UiUpdate::Done => {
                             workbench.flush_streaming_assistant();
                             workbench.agent_chat.status = "Done".into();
-                            AGENT_RUNNING.store(false, Ordering::SeqCst);
+                            workbench.finish_agent_turn();
                             workbench.scroll_agent_chat_to_bottom();
                         }
                         UiUpdate::Error(message) => {
                             workbench.flush_streaming_assistant();
-                            workbench.agent_chat.lines.push(ChatLine { role: "error".into(), text: message.into() });
+                            workbench.agent_chat.lines.push(ChatLine { role: "error".into(), text: message.into(), ..Default::default() });
                             workbench.agent_chat.status = "Failed".into();
-                            AGENT_RUNNING.store(false, Ordering::SeqCst);
+                            workbench.finish_agent_turn();
                             workbench.scroll_agent_chat_to_bottom();
                         }
                     }
@@ -547,6 +595,7 @@ impl Workbench {
             }
             let _ = workbench.update(cx, |workbench, cx| {
                 if AGENT_RUNNING.swap(false, Ordering::SeqCst) {
+                    workbench.agent_chat.cancel = None;
                     workbench.flush_streaming_assistant();
                     if workbench.agent_chat.status.as_ref() == "Thinking…" || workbench.agent_chat.status.as_ref() == "Streaming…" {
                         workbench.agent_chat.status = "Done".into();
@@ -558,10 +607,21 @@ impl Workbench {
         .detach();
     }
 
+    /// A turn ended (done, failed or stopped): nothing is running or waiting any more.
+    fn finish_agent_turn(&mut self) {
+        AGENT_RUNNING.store(false, Ordering::SeqCst);
+        self.agent_chat.cancel = None;
+        // A question still open when the turn ends is a denial.
+        if let Some(pending) = self.agent_chat.pending_approval.take() {
+            pending.resolve(agent_core::Decision::Deny);
+        }
+        self.agent_refresh_changes();
+    }
+
     fn flush_streaming_assistant(&mut self) {
         if !self.agent_chat.streaming.is_empty() {
             let text = std::mem::take(&mut self.agent_chat.streaming);
-            self.agent_chat.lines.push(ChatLine { role: "agent".into(), text: text.into() });
+            self.agent_chat.lines.push(ChatLine { role: "agent".into(), text: text.into(), ..Default::default() });
         }
     }
 
@@ -603,19 +663,20 @@ impl Workbench {
                     .flex_col()
                     .gap(px(6.))
                     .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Orca Agent"))
-                    .child(div().text_size(px(12.)).text_color(muted).child("Ask about this workspace. Use @file for context. Gear opens provider settings."))
+                    .child(div().text_size(px(12.)).text_color(muted).child("Ask about this workspace. Use @file for context. In Agent mode Orca edits files, and every change shows as a diff you can keep or undo. Gear opens provider settings."))
                     .into_any_element(),
             );
         } else {
             for line in &self.agent_chat.lines {
-                transcript.push(self.render_chat_line(line, muted, fg, bubble, code_bg, error_fg));
+                transcript.push(self.render_chat_line(line, muted, fg, bubble, code_bg, error_fg, cx));
             }
             if !self.agent_chat.streaming.is_empty() {
                 let streaming = ChatLine {
                     role: "agent".into(),
                     text: self.agent_chat.streaming.clone().into(),
+                    ..Default::default()
                 };
-                transcript.push(self.render_chat_line(&streaming, muted, fg, bubble, code_bg, error_fg));
+                transcript.push(self.render_chat_line(&streaming, muted, fg, bubble, code_bg, error_fg, cx));
             }
         }
 
@@ -643,6 +704,9 @@ impl Workbench {
             .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(InputId::AgentChat, look, cx)));
 
         let mention_popup = self.render_mention_suggest(muted, fg, cx);
+        let approval = self.render_agent_approval(fg, muted, code_bg, cx);
+        let changes_bar = self.render_agent_changes(fg, muted, cx);
+        let stop_button = self.agent_chat.cancel.is_some().then(|| self.render_agent_stop(cx));
         let scroll = self.agent_chat.scroll.clone();
         let transcript_body = div()
             .id("orca-agent-transcript")
@@ -691,15 +755,34 @@ impl Workbench {
                                 provider_label.to_owned()
                             })),
                     )
-                    .children(status.map(|status| div().text_size(px(11.)).text_color(muted).child(status))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .children(status.map(|status| div().text_size(px(11.)).text_color(muted).child(status)))
+                            .children(stop_button),
+                    ),
             )
             .child(transcript_scroll)
             .children(mention_popup)
+            .children(approval)
+            .children(changes_bar)
             .child(composer)
             .into_any_element()
     }
 
-    fn render_chat_line(&self, line: &ChatLine, muted: gpui::Rgba, fg: gpui::Rgba, bubble: gpui::Rgba, code_bg: gpui::Rgba, error_fg: gpui::Rgba) -> gpui::AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_chat_line(
+        &self,
+        line: &ChatLine,
+        muted: gpui::Rgba,
+        fg: gpui::Rgba,
+        bubble: gpui::Rgba,
+        code_bg: gpui::Rgba,
+        error_fg: gpui::Rgba,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let role = line.role.as_ref();
         match role {
             "you" => div()
@@ -724,13 +807,12 @@ impl Workbench {
                 .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(muted).child("Orca"))
                 .child(agent_chat_md::render_chat_markdown(line.text.as_ref(), fg, muted, code_bg))
                 .into_any_element(),
-            "tool" => div()
-                .w_full()
-                .px(px(2.))
-                .text_size(px(11.))
-                .text_color(muted)
-                .child(format!("tool · {}", line.text))
-                .into_any_element(),
+            "edit" => match &line.edit {
+                Some(card) => self.render_edit_card(card, fg, muted, code_bg, cx),
+                None => div().w_full().text_size(px(11.)).text_color(muted).child(line.text.clone()).into_any_element(),
+            },
+            "tool" => div().w_full().px(px(2.)).text_size(px(11.)).text_color(muted).child(format!("› {}", line.text)).into_any_element(),
+            "tool_error" => div().w_full().px(px(2.)).text_size(px(11.)).text_color(error_fg).child(format!("› {}", line.text)).into_any_element(),
             "error" => div()
                 .w_full()
                 .px(px(10.))
@@ -967,6 +1049,8 @@ fn run_agent_thread(
     mode: AgentMode,
     prompt: String,
     hints: TurnHints,
+    changes: ChangeTracker,
+    cancel_rx: watch::Receiver<bool>,
     ui_tx: futures::channel::mpsc::UnboundedSender<UiUpdate>,
 ) {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).thread_name("orca-agent-rt").build() {
@@ -991,6 +1075,20 @@ fn run_agent_thread(
         config.model = settings.model.clone();
         config.max_steps = settings.max_steps;
         config.path_policy = settings.path_policy.clone();
+        config.changes = changes;
+        // Commands wait for the user: the chat panel shows the question and sends the answer back.
+        let (approver, mut approvals) = approval_channel();
+        config.approver = Some(Arc::new(approver));
+        {
+            let ui_tx = ui_tx.clone();
+            tokio::spawn(async move {
+                while let Some(pending) = approvals.next().await {
+                    if ui_tx.unbounded_send(UiUpdate::Approval(pending)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
 
         let (system, user_prompt) = match ContextAssembler::new(&root, settings.context_token_budget)
             .assemble_for_turn_with_hints(&prompt, &hints)
@@ -1001,7 +1099,6 @@ fn run_agent_thread(
         };
 
         let agent = AgentLoop::new(provider, ToolRegistry::mvp(), config);
-        let (_cancel_tx, cancel_rx) = watch::channel(false);
         let (events_tx, mut events_rx) = broadcast::channel(256);
 
         let forward = {
@@ -1012,6 +1109,9 @@ fn run_agent_thread(
                         AgentEvent::Token { text } => UiUpdate::Token(text),
                         AgentEvent::ToolStarted { name, .. } => UiUpdate::ToolStarted(name),
                         AgentEvent::ToolFinished { name, content, is_error, .. } => UiUpdate::ToolFinished { name, content, is_error },
+                        AgentEvent::FileChanged { path, kind, added, removed, diff } => UiUpdate::FileChanged { path, kind, added, removed, diff },
+                        AgentEvent::Notice { text } => UiUpdate::Notice(text),
+                        AgentEvent::ApprovalRequested { .. } => continue,
                         AgentEvent::Done { .. } => {
                             let _ = ui_tx.unbounded_send(UiUpdate::Done);
                             break;
@@ -1057,6 +1157,16 @@ mod tests {
         assert_eq!(open_agent_palette_item().id, OPEN_AGENT_COMMAND);
         assert_eq!(ask_agent_palette_item().id, ASK_AGENT_COMMAND);
         assert!(open_agent_palette_item().title.contains("Agent"));
+    }
+
+    #[test]
+    fn writes_are_edit_cards_and_reads_are_tool_lines() {
+        for name in ["edit_file", "write_file", "apply_patch", "delete_file"] {
+            assert!(is_edit_tool(name), "{name}");
+        }
+        for name in ["read_file", "list_dir", "search", "run_terminal"] {
+            assert!(!is_edit_tool(name), "{name}");
+        }
     }
 
     #[test]

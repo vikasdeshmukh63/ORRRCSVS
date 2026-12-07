@@ -45,7 +45,7 @@ impl Tool for RunTerminalTool {
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
         if !cx.terminal_approved {
-            return Err(ToolError::Message("terminal tool requires approval".into()));
+            return Err(ToolError::Message("running commands needs the user's approval, and none was given".into()));
         }
         let args: RunTerminalArgs = serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))?;
         let cwd = match args.cwd.as_deref() {
