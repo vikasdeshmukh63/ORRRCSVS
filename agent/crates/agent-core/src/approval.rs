@@ -70,13 +70,14 @@ impl Approver for ChannelApprover {
 
 /// Tools that need consent before they run.
 pub fn needs_approval(tool_name: &str) -> bool {
-    tool_name == "run_terminal"
+    matches!(tool_name, "run_terminal" | "web_fetch")
 }
 
 /// The text shown in the approval prompt.
 pub fn approval_summary(tool_name: &str, arguments: &serde_json::Value) -> String {
     match tool_name {
         "run_terminal" => arguments.get("command").and_then(|value| value.as_str()).unwrap_or("(no command)").to_owned(),
+        "web_fetch" => arguments.get("url").and_then(|value| value.as_str()).unwrap_or("(no address)").to_owned(),
         _ => arguments.to_string(),
     }
 }

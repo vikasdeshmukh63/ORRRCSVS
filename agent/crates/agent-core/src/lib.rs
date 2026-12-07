@@ -27,7 +27,7 @@ mod types;
 pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Decision, PendingApproval, approval_channel};
 pub use changes::{ChangeKind, ChangeSummary, ChangeTracker};
 pub use checkpoint::{CheckpointId, CheckpointMeta, CheckpointStore};
-pub use context::{AssembledContext, ContextAssembler, ContextSource, TurnHints};
+pub use context::{AssembledContext, ContextAssembler, ContextSource, TurnHints, mode_guide};
 pub use diff::{DiffStats, diff_stats, unified_diff};
 pub use error::{AgentError, AgentResult};
 pub use loop_::{AgentEvent, AgentLoop, LoopConfig, LoopOutcome};
@@ -38,11 +38,11 @@ pub use policy::{PathPolicy, ProtectedAction};
 pub use provider::{AnthropicProvider, ChatRequest, MockProvider, OpenAiCompatibleProvider, Provider, ProviderStream};
 pub use session::{Session, SessionId, ThreadStore};
 pub use settings::{AgentSettings, ProviderKind};
-pub use text_edit::{TextEdit, parse_text_edits};
+pub use text_edit::{TextAction, TextEdit, TextToolCall, parse_text_actions, parse_text_edits, protocol_prompt, strip_actions};
 pub use tools::{
-    ApplyPatchArgs, ApplyPatchTool, DeleteFileArgs, DeleteFileTool, EchoTool, EditFileArgs, EditFileTool, GraphifyQueryArgs, GraphifyQueryTool, ListDirArgs,
-    ListDirTool, ReadFileArgs, ReadFileTool, RunTerminalArgs, RunTerminalTool, SearchArgs, SearchTool, Tool, ToolContext, ToolError, ToolOutcome, ToolRegistry,
-    WriteFileTool,
+    ApplyPatchArgs, ApplyPatchTool, DeleteFileArgs, DeleteFileTool, EchoTool, EditFileArgs, EditFileTool, FindFilesArgs, FindFilesTool, GitTool, GraphifyQueryArgs,
+    GraphifyQueryTool, ListDirArgs, ListDirTool, MoveFileArgs, MoveFileTool, ReadFileArgs, ReadFileTool, RunTerminalArgs, RunTerminalTool, SearchArgs, SearchTool, Tool,
+    ToolContext, ToolError, ToolOutcome, ToolRegistry, WebFetchArgs, WebFetchTool, WriteFileTool,
 };
 pub use types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};
 

@@ -9,13 +9,20 @@ use tokio::sync::{broadcast, watch};
 
 use crate::approval::{ApprovalRequest, Approver, Decision, approval_summary, needs_approval};
 use crate::changes::{ChangeKind, ChangeTracker};
+use crate::context::mode_guide;
 use crate::error::{AgentError, AgentResult};
 use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 use crate::provider::{ChatRequest, Provider, ProviderStream};
-use crate::text_edit::{PROTOCOL_PROMPT, parse_text_edits};
+use crate::text_edit::{TextAction, TextEdit, clean_path, is_placeholder_path, parse_text_actions, protocol_prompt};
 use crate::tools::{ToolContext, ToolOutcome, ToolRegistry};
 use crate::types::{Message, Role, ToolCall, ToolResultMessage};
+
+/// Characters of one tool's output sent back to a model that runs tools through text blocks.
+const TOOL_RESULT_CHARS: usize = 12_000;
+
+/// Characters of a file shown back to a model whose edit did not match it.
+const FILE_ECHO_CHARS: usize = 8_000;
 
 #[derive(Clone)]
 pub struct LoopConfig {
@@ -138,12 +145,14 @@ impl AgentLoop {
     pub async fn run(&self, mut messages: Vec<Message>, cancel: watch::Receiver<bool>, events: broadcast::Sender<AgentEvent>) -> AgentResult<LoopOutcome> {
         let mode = self.config.mode;
         let mut steps = 0;
-        // Ask mode is chat-only: omit tools so providers (e.g. Ollama) that reject tool schemas still work.
-        let mut tools_enabled = mode != AgentMode::Ask && self.provider.supports_tools(&self.config.model);
+        // A model that rejects tool schemas (e.g. Ollama `llama3`) is switched to the text protocol below.
+        let mut tools_enabled = self.provider.supports_tools(&self.config.model);
         let mut text_edit = false;
-        if mode != AgentMode::Ask && !tools_enabled {
+        if !tools_enabled {
             text_edit = self.enter_text_mode(mode, &mut messages, &events);
         }
+        // Files the user named with `@`: where an edit goes when the model writes a wrong or placeholder path.
+        let mentions = self.mentioned_files(&messages);
         let mut approved_for_run: HashSet<String> = HashSet::new();
 
         loop {
@@ -192,8 +201,11 @@ impl AgentLoop {
             if tool_calls.is_empty() {
                 if text_edit {
                     let cx = self.tool_context(&events);
-                    if let Some(feedback) = self.apply_text_edits(&reply_text, steps, &cx, &cancel, &mut approved_for_run, &events).await {
-                        // Some blocks failed: show the model why and let it resend them.
+                    if let Some(feedback) = self.apply_text_actions(&reply_text, steps, &cx, &cancel, &mut approved_for_run, &events, &mentions).await {
+                        // Tools ran or some blocks failed: give the model the results and let it go on.
+                        if *cancel.borrow() {
+                            return Ok(self.finish(messages, steps, true, &events));
+                        }
                         messages.push(Message::text(Role::User, feedback));
                         continue;
                     }
@@ -209,23 +221,82 @@ impl AgentLoop {
         }
     }
 
-    /// Switch the run to SEARCH/REPLACE edits. Returns whether text edits are active (Agent mode only).
+    /// Switch the run to the text protocol (SEARCH/REPLACE edits and `tool` blocks). Always true.
     fn enter_text_mode(&self, mode: AgentMode, messages: &mut Vec<Message>, events: &broadcast::Sender<AgentEvent>) -> bool {
-        let editing = mode == AgentMode::Agent;
-        if editing {
-            add_system_note(messages, PROTOCOL_PROMPT);
+        // The usual guide says "call edit_file"; a model that can't would copy that, so the protocol replaces it.
+        if let Some(system) = messages.iter_mut().find(|message| message.role == Role::System) {
+            let text = system.plain_text();
+            if text.contains(mode_guide(mode)) {
+                *system = Message::text(Role::System, text.replace(mode_guide(mode), ""));
+            }
         }
-        let text = if editing {
-            format!("`{}` can't call tools, so Orca applies the SEARCH/REPLACE blocks in its replies. For tool-driven edits and commands, pick a tool-capable model.", self.config.model)
+        add_system_note(messages, &protocol_prompt(mode, &self.tools.definitions_for(mode)));
+        let text = if mode == AgentMode::Agent {
+            format!(
+                "`{}` can't call tools itself, so Orca runs the tool blocks and SEARCH/REPLACE edits it writes. A model with tool support (for example qwen2.5-coder or llama3.1) is more reliable.",
+                self.config.model
+            )
         } else {
-            format!("`{}` can't call tools, so this run only chats.", self.config.model)
+            format!("`{}` can't call tools itself, so Orca runs the read-only tool blocks it writes.", self.config.model)
         };
         let _ = events.send(AgentEvent::Notice { text });
-        editing
+        true
     }
 
-    /// Apply the SEARCH/REPLACE blocks of a reply through the normal tools. Returns feedback for the model when any failed.
-    async fn apply_text_edits(
+    /// Existing files the last user message names with `@path`.
+    fn mentioned_files(&self, messages: &[Message]) -> Vec<String> {
+        let Some(last) = messages.iter().rev().find(|message| message.role == Role::User) else { return Vec::new() };
+        let pattern = regex::Regex::new(r"(?:^|\s)@([\w][\w./\\-]*\.\w+)").expect("static regex");
+        let mut found: Vec<String> = Vec::new();
+        for capture in pattern.captures_iter(&last.plain_text()) {
+            let path = capture[1].replace('\\', "/");
+            if self.config.workspace_root.join(&path).is_file() && !found.contains(&path) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// The file an edit block means. Small models write `path/to/file`, `@file` or a bare name; this maps those to a
+    /// real file: the path as written, else a file the user mentioned, else the one file with that name.
+    fn resolve_text_path(&self, raw: &str, creating: bool, mentions: &[String]) -> String {
+        let root = &self.config.workspace_root;
+        let path = clean_path(raw).unwrap_or_else(|| raw.trim().trim_start_matches('@').replace('\\', "/"));
+        let placeholder = is_placeholder_path(&path);
+        let is_file = |candidate: &str| !candidate.is_empty() && root.join(candidate).is_file();
+        if !placeholder && (is_file(&path) || creating) {
+            return path;
+        }
+        let name = path.rsplit('/').next().unwrap_or("");
+        if !name.is_empty() {
+            if let Some(found) = mentions.iter().find(|mention| mention.rsplit('/').next() == Some(name)) {
+                return found.clone();
+            }
+        }
+        // No name to go by: the one file the user mentioned (never for a new file, which would overwrite it).
+        if (path.is_empty() || placeholder && name.is_empty()) && !creating && mentions.len() == 1 {
+            return mentions[0].clone();
+        }
+        if !name.is_empty() {
+            let skip = ["node_modules", ".git", "target", "upstream", ".orca", "graphify-out"];
+            let mut matches = walkdir::WalkDir::new(root)
+                .into_iter()
+                .filter_entry(|entry| !entry.file_type().is_dir() || !skip.iter().any(|dir| entry.file_name() == *dir))
+                .flatten()
+                .take(50_000)
+                .filter(|entry| entry.file_type().is_file() && entry.file_name().to_string_lossy() == name);
+            if let (Some(first), None) = (matches.next(), matches.next()) {
+                return first.path().strip_prefix(root).unwrap_or(first.path()).display().to_string().replace('\\', "/");
+            }
+        }
+        path
+    }
+
+    /// Run the actions a reply wrote, in order: SEARCH/REPLACE edits and `tool` blocks, all through the normal
+    /// tools. Returns the message to send the model next when it should go on: a tool ran (it needs the output) or an
+    /// edit failed (it must resend). Edits that all worked end the turn.
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_text_actions(
         &self,
         reply: &str,
         step: usize,
@@ -233,25 +304,87 @@ impl AgentLoop {
         cancel: &watch::Receiver<bool>,
         approved_for_run: &mut HashSet<String>,
         events: &broadcast::Sender<AgentEvent>,
+        mentions: &[String],
     ) -> Option<String> {
-        let edits = parse_text_edits(reply);
-        if edits.is_empty() {
+        let actions = parse_text_actions(reply, |name| self.tools.get(name).is_some());
+        if actions.is_empty() {
             return None;
         }
         let mut report = Vec::new();
-        let mut failed = false;
-        for (index, edit) in edits.iter().enumerate() {
-            if edit.path.is_empty() {
-                failed = true;
-                report.push(format!("- block {}: no file path on the line above the block", index + 1));
-                continue;
+        let mut edit_failed = false;
+        let mut ran_tool = false;
+        for (index, action) in actions.into_iter().enumerate() {
+            if *cancel.borrow() {
+                break;
             }
-            let call = edit.to_tool_call(format!("text_edit_{step}_{index}"));
-            let (content, is_error) = self.dispatch(&call, cx, cancel, approved_for_run, events).await;
-            failed |= is_error;
-            report.push(format!("- {}: {}", edit.path, content.lines().next().unwrap_or("")));
+            let id = format!("text_{step}_{index}");
+            match action {
+                TextAction::Edit(mut edit) => {
+                    edit.path = self.resolve_text_path(&edit.path, edit.search.trim().is_empty(), mentions);
+                    if edit.path.is_empty() {
+                        edit_failed = true;
+                        report.push(format!("### edit block {}\nfailed: no file path. Write the file's path on its own line above the fence.", index + 1));
+                        continue;
+                    }
+                    let (content, is_error) = self.dispatch_edit(&edit, id, cx, cancel, approved_for_run, events).await;
+                    edit_failed |= is_error;
+                    let mut line = format!("### edit {}\n{}{}", edit.path, if is_error { "failed: " } else { "" }, content.lines().next().unwrap_or(""));
+                    // A model that guessed the file's text gets the real text to copy from.
+                    if is_error && !edit.search.trim().is_empty() {
+                        if let Some(text) = cx.ensure_inside_workspace(std::path::Path::new(&edit.path)).ok().and_then(|full| std::fs::read_to_string(full).ok()) {
+                            let shown: String = text.chars().take(FILE_ECHO_CHARS).collect();
+                            let cut = if text.chars().count() > FILE_ECHO_CHARS { "\n… (file continues; read the rest with read_file start_line/end_line)" } else { "" };
+                            line.push_str(&format!("\nThe file `{}` currently contains:\n```\n{shown}{cut}\n```", edit.path));
+                        }
+                    }
+                    report.push(line);
+                }
+                TextAction::Tool(call) => {
+                    ran_tool = true;
+                    let shown = call.arguments.to_string();
+                    let call = ToolCall { id, name: call.name, arguments: call.arguments };
+                    let (content, is_error) = self.dispatch(&call, cx, cancel, approved_for_run, events).await;
+                    let content: String = content.chars().take(TOOL_RESULT_CHARS).collect();
+                    report.push(format!("### {} {}\n{}{}", call.name, shown, if is_error { "failed: " } else { "" }, content));
+                }
+            }
         }
-        failed.then(|| format!("Edit results:\n{}\nResend only the failed blocks, corrected. Copy SEARCH text exactly from the file.", report.join("\n")))
+        if !edit_failed && !ran_tool {
+            return None;
+        }
+        let mut text = format!("Results of your actions:\n\n{}", report.join("\n\n"));
+        if edit_failed {
+            text.push_str("\n\nResend only the failed edit blocks, corrected. Copy SEARCH text exactly from the file; read the file with the read_file tool if you are not sure of its text.");
+        } else {
+            text.push_str("\n\nContinue with the task. When it is done, reply with a short summary and no more blocks.");
+        }
+        Some(text)
+    }
+
+    /// One edit block as a tool call, shown to the host as a single call. An edit whose text ends mid-line (a minified
+    /// file) is retried without the line break the block adds.
+    async fn dispatch_edit(
+        &self,
+        edit: &TextEdit,
+        id: String,
+        cx: &ToolContext,
+        cancel: &watch::Receiver<bool>,
+        approved_for_run: &mut HashSet<String>,
+        events: &broadcast::Sender<AgentEvent>,
+    ) -> (String, bool) {
+        let call = edit.to_tool_call(id.clone());
+        let _ = events.send(AgentEvent::ToolStarted { name: call.name.clone(), id: id.clone() });
+        let (mut content, mut is_error) = self.run_call(&call, cx, cancel, approved_for_run, events).await;
+        if is_error {
+            if let Some(trimmed) = edit.without_trailing_newline() {
+                let (second, second_error) = self.run_call(&trimmed.to_tool_call(id.clone()), cx, cancel, approved_for_run, events).await;
+                if !second_error {
+                    (content, is_error) = (second, false);
+                }
+            }
+        }
+        let _ = events.send(AgentEvent::ToolFinished { name: call.name.clone(), id, content: content.clone(), is_error });
+        (content, is_error)
     }
 
     /// Run one tool call: mode check, approval, execution, events. Always yields a result for the model.

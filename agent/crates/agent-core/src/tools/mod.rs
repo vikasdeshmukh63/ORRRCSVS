@@ -4,12 +4,16 @@ mod apply_patch;
 mod delete_file;
 mod echo;
 mod edit_file;
+mod find_files;
 mod fs_util;
+mod git;
 mod graphify_query;
 mod list_dir;
+mod move_file;
 mod read_file;
 mod run_terminal;
 mod search;
+mod web_fetch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,11 +33,15 @@ pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool, WriteFileTool};
 pub use delete_file::{DeleteFileArgs, DeleteFileTool};
 pub use echo::EchoTool;
 pub use edit_file::{EditFileArgs, EditFileTool};
+pub use find_files::{FindFilesArgs, FindFilesTool};
+pub use git::GitTool;
 pub use graphify_query::{GraphifyQueryArgs, GraphifyQueryTool};
 pub use list_dir::{ListDirArgs, ListDirTool};
+pub use move_file::{MoveFileArgs, MoveFileTool};
 pub use read_file::{ReadFileArgs, ReadFileTool};
 pub use run_terminal::{RunTerminalArgs, RunTerminalTool};
 pub use search::{SearchArgs, SearchTool};
+pub use web_fetch::{WebFetchArgs, WebFetchTool};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -70,7 +78,7 @@ impl ToolOutcome {
 pub struct ToolContext {
     pub workspace_root: PathBuf,
     pub mode: AgentMode,
-    /// When false, `run_terminal` refuses to start (approval not granted).
+    /// When false, `run_terminal` and `web_fetch` refuse to start (approval not granted).
     pub terminal_approved: bool,
     pub path_policy: PathPolicy,
     /// When true, file-writing tools snapshot the target file into `.orca/checkpoints` before writing.
@@ -177,15 +185,19 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Default tool set: read, search, list, edit, write, delete, terminal, graphify.
+    /// Default tool set: read, list, find, search, git, web, edit, write, move, delete, terminal, graphify.
     pub fn mvp() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(EchoTool));
         registry.register(Arc::new(ReadFileTool));
         registry.register(Arc::new(ListDirTool));
+        registry.register(Arc::new(FindFilesTool));
         registry.register(Arc::new(SearchTool));
+        registry.register(Arc::new(GitTool));
+        registry.register(Arc::new(WebFetchTool));
         registry.register(Arc::new(EditFileTool));
         registry.register(Arc::new(WriteFileTool));
+        registry.register(Arc::new(MoveFileTool));
         registry.register(Arc::new(DeleteFileTool));
         registry.register(Arc::new(ApplyPatchTool));
         registry.register(Arc::new(RunTerminalTool));

@@ -179,7 +179,7 @@ async fn paths_outside_the_workspace_are_refused() {
 #[tokio::test]
 async fn plan_and_ask_are_not_offered_write_tools() {
     let dir = workspace("modes");
-    for (mode, expect_tools) in [(AgentMode::Plan, true), (AgentMode::Ask, false)] {
+    for (mode, expect_tools) in [(AgentMode::Plan, true), (AgentMode::Ask, true)] {
         let mut config = LoopConfig::new(&dir);
         config.mode = mode;
         let (provider, requests) = Scripted::new(vec![Reply::Text("hi".into())]);
@@ -242,7 +242,7 @@ async fn a_failed_block_goes_back_to_the_model_and_the_retry_applies() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let feedback = requests[1].messages.last().unwrap().plain_text();
-    assert!(feedback.contains("Edit results") && feedback.contains("not found"), "{feedback}");
+    assert!(feedback.contains("Results of your actions") && feedback.contains("not found"), "{feedback}");
 }
 
 #[tokio::test]

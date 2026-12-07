@@ -217,6 +217,10 @@ impl Workbench {
     pub(super) fn render_agent_approval(&self, fg: Rgba, muted: Rgba, code_bg: Rgba, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let pending = self.agent_chat.pending_approval.as_ref()?;
         let command: String = pending.request.summary.chars().take(600).collect();
+        let (title, note) = match pending.request.tool.as_str() {
+            "web_fetch" => ("Fetch this page?", "Orca downloads it and reads the text."),
+            _ => ("Run this command?", "It runs in the workspace folder."),
+        };
         Some(
             div()
                 .flex_none()
@@ -231,7 +235,7 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child("Run this command?"))
+                .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(title))
                 .child(
                     div()
                         .w_full()
@@ -244,7 +248,7 @@ impl Workbench {
                         .text_color(fg)
                         .child(SharedString::from(command)),
                 )
-                .child(div().text_size(px(11.)).text_color(muted).child("It runs in the workspace folder."))
+                .child(div().text_size(px(11.)).text_color(muted).child(note))
                 .child(
                     div()
                         .flex()

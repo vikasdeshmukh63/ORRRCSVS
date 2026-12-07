@@ -102,6 +102,8 @@ pub(crate) struct AgentChat {
     pub cancel: Option<watch::Sender<bool>>,
     /// The code block whose Copy button was just pressed ("Copied" for a moment).
     pub copied: Option<SharedString>,
+    /// The model can not call tools, so its actions are blocks in its reply; the cards show them, so the text hides them.
+    pub text_mode: bool,
 }
 
 impl AgentChat {
@@ -126,6 +128,7 @@ impl AgentChat {
             pending_approval: None,
             cancel: None,
             copied: None,
+            text_mode: false,
         }
     }
 }
@@ -178,7 +181,7 @@ enum UiUpdate {
 
 /// Tools whose success is shown as an edit card instead of a tool line.
 fn is_edit_tool(name: &str) -> bool {
-    matches!(name, "edit_file" | "write_file" | "apply_patch" | "delete_file")
+    matches!(name, "edit_file" | "write_file" | "apply_patch" | "move_file" | "delete_file")
 }
 
 impl Workbench {
@@ -530,6 +533,7 @@ impl Workbench {
 
         self.agent_chat.lines.push(ChatLine { role: "you".into(), text: display.into(), ..Default::default() });
         self.agent_chat.streaming.clear();
+        self.agent_chat.text_mode = false;
         self.agent_chat.status = "Thinking…".into();
         self.agent_chat.stick_to_bottom = true;
         self.scroll_agent_chat_to_bottom();
@@ -582,7 +586,12 @@ impl Workbench {
                             workbench.scroll_agent_chat_to_bottom();
                         }
                         UiUpdate::Notice(text) => {
-                            workbench.agent_chat.lines.push(ChatLine { role: "system".into(), text: text.into(), ..Default::default() });
+                            workbench.agent_chat.text_mode = true;
+                            // The same notice comes with every turn of a model like this: say it once.
+                            let text: SharedString = text.into();
+                            if !workbench.agent_chat.lines.iter().any(|line| line.role.as_ref() == "system" && line.text == text) {
+                                workbench.agent_chat.lines.push(ChatLine { role: "system".into(), text, ..Default::default() });
+                            }
                             workbench.scroll_agent_chat_to_bottom();
                         }
                         UiUpdate::Approval(pending) => {
@@ -641,7 +650,10 @@ impl Workbench {
     fn flush_streaming_assistant(&mut self) {
         if !self.agent_chat.streaming.is_empty() {
             let text = std::mem::take(&mut self.agent_chat.streaming);
-            self.agent_chat.lines.push(ChatLine { role: "agent".into(), text: text.into(), ..Default::default() });
+            let text = if self.agent_chat.text_mode { agent_core::strip_actions(&text) } else { text };
+            if !text.trim().is_empty() {
+                self.agent_chat.lines.push(ChatLine { role: "agent".into(), text: text.into(), ..Default::default() });
+            }
         }
     }
 
@@ -685,8 +697,9 @@ impl Workbench {
             for (index, line) in self.agent_chat.lines.iter().enumerate() {
                 transcript.push(self.render_chat_line(Some(index), line, &pal, bubble, error_fg, cx));
             }
-            if !self.agent_chat.streaming.is_empty() {
-                let streaming = ChatLine { role: "agent".into(), text: self.agent_chat.streaming.clone().into(), ..Default::default() };
+            let streaming_text = if self.agent_chat.text_mode { agent_core::strip_actions(&self.agent_chat.streaming) } else { self.agent_chat.streaming.clone() };
+            if !streaming_text.trim().is_empty() {
+                let streaming = ChatLine { role: "agent".into(), text: streaming_text.into(), ..Default::default() };
                 transcript.push(self.render_chat_line(None, &streaming, &pal, bubble, error_fg, cx));
             } else if running && self.agent_chat.pending_approval.is_none() {
                 transcript.push(

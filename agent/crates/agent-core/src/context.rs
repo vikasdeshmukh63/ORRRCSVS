@@ -189,31 +189,38 @@ fn system_preamble(mode: Option<AgentMode>) -> String {
 
 ",
     );
-    text.push_str(match mode.unwrap_or(AgentMode::Agent) {
-        AgentMode::Agent => AGENT_GUIDE,
-        AgentMode::Ask => ASK_GUIDE,
-        AgentMode::Plan => PLAN_GUIDE,
-    });
+    text.push_str(mode_guide(mode.unwrap_or(AgentMode::Agent)));
     text.push_str("
 
 ");
     text
 }
 
+/// The how-to-work section of the system prompt for `mode`. It tells the model to call tools, so a run that
+/// switches to the text protocol takes it out (the loop removes exactly this text).
+pub fn mode_guide(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Agent => AGENT_GUIDE,
+        AgentMode::Ask => ASK_GUIDE,
+        AgentMode::Plan => PLAN_GUIDE,
+    }
+}
+
 const AGENT_GUIDE: &str = "## How to work
 You are an agent with tools: when the user asks for a change, make it, do not just describe it.
-- Look before you edit: `list_dir`, `search` and `read_file` first. Never guess what a file contains.
-- Change existing files with `edit_file` (a small `old_string` that is unique in the file, copied exactly). Use `write_file` only for new files or a full rewrite, and `delete_file` to remove a file.
+- Look before you edit: `list_dir`, `find_files`, `search` and `read_file` first. Never guess what a file contains or where it is.
+- Change existing files with `edit_file` (a small `old_string` that is unique in the file, copied exactly). Use `write_file` only for new files or a full rewrite, `move_file` to rename or move a file, and `delete_file` to remove one.
+- `git` reads the repository (status, diff, log); `web_fetch` reads a web page when the task needs documentation (the user is asked first).
 - Do not paste code into the chat for the user to apply. Apply it with the tools, then say in a sentence or two what you changed and why.
 - Keep changes focused: no reformatting or renaming beyond the task. Match the surrounding style.
 - Every edit is shown to the user as a diff they can keep or undo. `run_terminal` asks the user first, so use it for checks (build, tests) when it helps, not for editing files.
 - Keep going until the task is done, then stop with a short summary.";
 
 const ASK_GUIDE: &str = "## Mode: Ask
-You can not change files in this mode. Answer questions about the code from the context you were given. When code is the answer, show it in a fenced block and tell the user to switch to Agent mode to have it applied.";
+You can not change files in this mode. Answer questions about the code from the context you were given, and look things up with the read-only tools (`read_file`, `find_files`, `search`, `list_dir`, `git`) when you need more. When code is the answer, show it in a fenced block and tell the user to switch to Agent mode to have it applied.";
 
 const PLAN_GUIDE: &str = "## Mode: Plan
-Explore with the read-only tools (`list_dir`, `search`, `read_file`), then reply with a concise numbered plan: the files to change and what changes in each, and any risk or question. Do not edit files in this mode; the user switches to Agent mode to apply the plan.";
+Explore with the read-only tools (`list_dir`, `find_files`, `search`, `read_file`, `git`), then reply with a concise numbered plan: the files to change and what changes in each, and any risk or question. Do not edit files in this mode; the user switches to Agent mode to apply the plan.";
 
 fn chrono_date() -> String {
     // Avoid a chrono dependency: local YYYY-MM-DD via the process.

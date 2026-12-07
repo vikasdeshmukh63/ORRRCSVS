@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::process::Stdio;
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 
@@ -20,6 +21,21 @@ fn default_timeout_ms() -> u64 {
 }
 
 pub struct RunTerminalTool;
+
+const MAX_OUTPUT_CHARS: usize = 30_000;
+
+/// Long output keeps its start and its end (where the errors usually are).
+fn shorten(body: String) -> String {
+    let count = body.chars().count();
+    if count <= MAX_OUTPUT_CHARS {
+        return body;
+    }
+    let head: String = body.chars().take(10_000).collect();
+    let tail: String = body.chars().skip(count - 18_000).collect();
+    format!("{head}
+… {} characters left out …
+{tail}", count - 28_000)
+}
 
 #[async_trait]
 impl Tool for RunTerminalTool {
@@ -65,7 +81,10 @@ impl Tool for RunTerminalTool {
             command.arg("-c").arg(&args.command);
             command
         };
-        command.current_dir(&cwd);
+        // No console window, no waiting on input, and the process dies with a timed-out or stopped run.
+        command.current_dir(&cwd).stdin(Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
 
         let output = timeout(Duration::from_millis(args.timeout_ms), command.output())
             .await
@@ -80,6 +99,7 @@ impl Tool for RunTerminalTool {
             }
             body.push_str(&String::from_utf8_lossy(&output.stderr));
         }
+        let body = shorten(body);
         let status = output.status.code().unwrap_or(-1);
         if output.status.success() {
             Ok(ToolOutcome::ok(body))
