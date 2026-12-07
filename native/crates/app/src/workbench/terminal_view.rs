@@ -694,21 +694,30 @@ impl Workbench {
     /// `getDefaultProfile` over the detected and configured profiles.
     pub(super) fn default_terminal_profile(&self) -> Profile {
         let profiles = self.terminal_profiles();
-        let default_name = self.setting("terminal.integrated.defaultProfile.osx");
+        let default_name = self.setting(&format!("terminal.integrated.defaultProfile.{}", profiles::platform_key()));
         let env: HashMap<String, String> = std::env::vars().collect();
         profiles::default_profile(&profiles, default_name.as_str(), &profiles::system_shell(&env))
     }
 
     fn terminal_profiles(&self) -> Vec<Profile> {
-        let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
-        profiles::detect(&self.setting("terminal.integrated.profiles.osx"), &shells, std::env::var("PATH").ok().as_deref())
+        let configured = self.setting(&format!("terminal.integrated.profiles.{}", profiles::platform_key()));
+        #[cfg(windows)]
+        {
+            let env: HashMap<String, String> = std::env::vars().collect();
+            return profiles::detect_windows(&configured, &env);
+        }
+        #[cfg(not(windows))]
+        {
+            let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+            profiles::detect(&configured, &shells, std::env::var("PATH").ok().as_deref())
+        }
     }
 
     /// terminalProfileService.ts `contributedProfiles`: `contributes.terminal.profiles` with a string icon or none
-    /// (`hasValidTerminalIcon`), without the titles `terminal.integrated.profiles.osx` sets to null or a profile of
+    /// (`hasValidTerminalIcon`), without the titles `terminal.integrated.profiles.<os>` sets to null or a profile of
     /// the user's takes.
     pub(super) fn contributed_terminal_profiles(&self) -> Vec<ContributedProfile> {
-        let configured = self.setting("terminal.integrated.profiles.osx");
+        let configured = self.setting(&format!("terminal.integrated.profiles.{}", profiles::platform_key()));
         let available = self.terminal_profiles();
         let mut contributed = Vec::new();
         for extension in &self.extensions {
@@ -729,9 +738,9 @@ impl Workbench {
         contributed
     }
 
-    /// `getContributedDefaultProfile`: the contributed profile `terminal.integrated.defaultProfile.osx` names.
+    /// `getContributedDefaultProfile`: the contributed profile `terminal.integrated.defaultProfile.<os>` names.
     fn contributed_default_profile(&self) -> Option<ContributedProfile> {
-        let default_name = self.setting("terminal.integrated.defaultProfile.osx");
+        let default_name = self.setting(&format!("terminal.integrated.defaultProfile.{}", profiles::platform_key()));
         self.contributed_terminal_profiles().into_iter().find(|profile| default_name == profile.title.as_str())
     }
 
@@ -777,7 +786,11 @@ impl Workbench {
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the
     /// folder, else the home directory; one that fails to resolve is dropped (`_resolveCwd`).
     pub(super) fn terminal_initial_cwd(&self) -> PathBuf {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        // Windows Explorer sets USERPROFILE but not HOME.
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }));
         let root = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone());
         let configured = self.setting("terminal.integrated.cwd").as_str().filter(|cwd| !cwd.is_empty()).map(str::to_owned);
         let resolved = configured.and_then(|cwd| match self.resolve_variables(&Value::String(cwd), root.clone()) {
@@ -809,9 +822,9 @@ impl Workbench {
         }
     }
 
-    /// `createTerminalEnvironment` with `terminal.integrated.env.osx`, then the launch's own variables.
+    /// `createTerminalEnvironment` with `terminal.integrated.env.<os>`, then the launch's own variables.
     pub(super) fn terminal_environment(&self, launch_env: &HashMap<String, Option<String>>) -> HashMap<String, String> {
-        let configured_env: HashMap<String, Option<String>> = match self.setting("terminal.integrated.env.osx") {
+        let configured_env: HashMap<String, Option<String>> = match self.setting(&format!("terminal.integrated.env.{}", profiles::platform_key())) {
             Value::Object(map) => map.into_iter().map(|(key, value)| (key, value.as_str().map(str::to_owned))).collect(),
             _ => HashMap::new(),
         };
@@ -1029,7 +1042,7 @@ impl Workbench {
     /// ones, each list with the profile `terminal.integrated.defaultProfile.osx` names first (`getDefaultProfileName`),
     /// then by name.
     fn show_terminal_profiles(&mut self, set_default: bool, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let default_name = self.setting("terminal.integrated.defaultProfile.osx").as_str().unwrap_or_default().to_owned();
+        let default_name = self.setting(&format!("terminal.integrated.defaultProfile.{}", profiles::platform_key())).as_str().unwrap_or_default().to_owned();
         let (detected, configured): (Vec<Profile>, Vec<Profile>) = self.terminal_profiles().into_iter().partition(|profile| profile.auto_detected);
         let sort = |mut picks: Vec<ProfilePick>| {
             picks.sort_by(|a, b| (b.name() == default_name).cmp(&(a.name() == default_name)).then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase())));
@@ -1128,7 +1141,7 @@ impl Workbench {
                 let picked = selected.map(|handle| profiles[handle as usize].clone());
                 self.hide_quick_input_by_id(id, window, cx);
                 match (picked, set_default) {
-                    (Some(pick), true) => self.update_setting("terminal.integrated.defaultProfile.osx", json!(pick.name())),
+                    (Some(pick), true) => self.update_setting(&format!("terminal.integrated.defaultProfile.{}", profiles::platform_key()), json!(pick.name())),
                     (Some(ProfilePick::Shell(profile)), false) if in_editor => self.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx),
                     (Some(ProfilePick::Shell(profile)), false) => self.create_terminal(Some(profile), false, window, cx),
                     // TerminalLocation.Editor or .Panel
@@ -1171,11 +1184,11 @@ impl Workbench {
                     config["env"] = json!(profile.env);
                 }
                 self.hide_quick_input_by_id(id, window, cx);
-                let key = "terminal.integrated.profiles.osx";
+                let key = format!("terminal.integrated.profiles.{}", profiles::platform_key());
                 let mut settings = self.settings.lock().unwrap();
-                let mut profiles = settings.configuration.inspect(key, &Overrides::default()).user_local.value.filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let mut profiles = settings.configuration.inspect(&key, &Overrides::default()).user_local.value.filter(Value::is_object).unwrap_or_else(|| json!({}));
                 profiles[name.as_str()] = config;
-                match settings.update_value(key, Some(&profiles), Target::User, None, &[]) {
+                match settings.update_value(&key, Some(&profiles), Target::User, None, &[]) {
                     Ok(change) if !change.is_empty() => self.host.send_configuration_change(&settings, &change),
                     Ok(_) => {}
                     Err(error) => eprintln!("writing {key}: {error}"),
@@ -1207,7 +1220,7 @@ impl Workbench {
 
     /// `onDidTriggerItemButton` of the profile picker: name a copy of the profile in the user's profiles.
     fn show_terminal_profile_name(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let configured = self.setting("terminal.integrated.profiles.osx");
+        let configured = self.setting(&format!("terminal.integrated.profiles.{}", profiles::platform_key()));
         let existing: Vec<String> = configured.as_object().map(|profiles| profiles.keys().cloned().collect()).unwrap_or_default();
         let mut input = QuickInput::new(0, Kind::InputBox);
         input.prompt = Some("Enter terminal profile name".into());
@@ -1704,11 +1717,47 @@ impl Workbench {
         }
     }
 
-    /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
+    /// `TerminalConfigurationService.getFont`: walk `terminal.integrated.fontFamily`, then
+    /// `editor.fontFamily`, then the platform mono stack, and take the first face the OS actually has.
+    /// `core-settings.json` was dumped on macOS (`Menlo, Monaco, …`); taking only the first name made
+    /// Windows resolve Menlo → Segoe UI and look letter-spaced.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
-        let family = self.setting("terminal.integrated.fontFamily");
-        let family = family.as_str().and_then(|family| family.split(',').next()).map(|family| family.trim().trim_matches(['\'', '"']).to_owned()).filter(|family| !family.is_empty()).unwrap_or_else(|| "Menlo".into());
-        let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
+        let mut candidates = Vec::new();
+        let mut push_stack = |value: &Value| {
+            let Some(stack) = value.as_str() else { return };
+            for part in stack.split(',') {
+                let name = part.trim().trim_matches(['\'', '"']);
+                if name.is_empty() {
+                    continue;
+                }
+                match name.to_ascii_lowercase().as_str() {
+                    "monospace" | "serif" | "sans-serif" | "cursive" | "fantasy" | "system-ui" => continue,
+                    _ => candidates.push(name.to_owned()),
+                }
+            }
+        };
+        push_stack(&self.setting("terminal.integrated.fontFamily"));
+        push_stack(&self.setting("editor.fontFamily"));
+        // Prefer Consolas over Cascadia Mono: Cascadia's design metrics diverge more from hinted advances
+        // on some Windows DPI settings, which inflated cell width before layout_width was used to measure.
+        #[cfg(target_os = "windows")]
+        candidates.extend(["Consolas".into(), "Cascadia Mono".into(), "Courier New".into()]);
+        #[cfg(target_os = "macos")]
+        candidates.extend(["Menlo".into(), "Monaco".into(), "Courier New".into()]);
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        candidates.extend(["Droid Sans Mono".into(), "DejaVu Sans Mono".into(), "Courier New".into()]);
+        let available: std::collections::HashSet<String> = window.text_system().all_font_names().into_iter().map(|name| name.to_ascii_lowercase()).collect();
+        let family = candidates.into_iter().find(|name| available.contains(&name.to_ascii_lowercase())).unwrap_or_else(|| {
+            #[cfg(target_os = "windows")]
+            { "Consolas".into() }
+            #[cfg(target_os = "macos")]
+            { "Menlo".into() }
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            { "Droid Sans Mono".into() }
+        });
+        // terminalConfiguration.ts `defaultTerminalFontSize`: 12 on macOS, 14 elsewhere.
+        let default_font_size = if cfg!(target_os = "macos") { 12. } else { 14. };
+        let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(default_font_size) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
         let weight = |key: &str, fallback: FontWeight| match self.setting(key) {

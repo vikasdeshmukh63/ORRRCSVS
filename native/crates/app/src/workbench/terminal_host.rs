@@ -266,11 +266,16 @@ impl Workbench {
             return;
         }
         let scripts = self.app_root.join("src/vs/workbench/contrib/terminal/common/scripts");
-        let home = std::env::var("HOME").unwrap_or_default();
-        let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
-        let user = std::env::var("USER").unwrap_or_default();
+        // Packaged Windows builds used to omit these scripts; skip injection rather than breaking the shell.
+        if !scripts.is_dir() {
+            return;
+        }
+        // Windows Explorer sets USERPROFILE but not HOME; USERNAME rather than USER.
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+        let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or_else(|| home.clone());
+        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
         // terminalProcess.ts: `${tmpdir}/${username}-${applicationName}-zsh`.
-        let zdotdir = std::env::temp_dir().join(format!("{user}-vsrustium-zsh"));
+        let zdotdir = std::env::temp_dir().join(format!("{user}-orca-zsh"));
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
         for (source, dest) in &injection.files_to_copy {

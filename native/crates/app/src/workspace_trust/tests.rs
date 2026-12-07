@@ -115,3 +115,15 @@ fn an_extension_under_development_is_never_disabled_by_trust() {
     assert!(super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js" })), Some(&workspace), &Value::Null));
     assert!(!super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js", "isUnderDevelopment": true })), Some(&workspace), &Value::Null));
 }
+
+#[test]
+fn a_builtin_under_the_opened_folder_stays_enabled_when_untrusted() {
+    let workspace = Workspace::folder(PathBuf::from("/Checkout"));
+    let extension = |description: Value| exthost::scan::ScannedExtension {
+        id: "vscode.theme-defaults".into(),
+        location: PathBuf::from("/Checkout/upstream/extensions/theme-defaults"),
+        description,
+    };
+    assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js" })), Some(&workspace), &Value::Null));
+}

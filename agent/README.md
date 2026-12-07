@@ -1,13 +1,36 @@
 # ORRRCSVS agent overlay
 
-This directory is the soft-fork home for the future agent harness on top of VSRustium.
+This directory is the soft-fork home for the agent harness on top of VSRustium.
 
-ORRRCSVS keeps upstream VSRustium (`native/`, `port/`, and the VS Code checkout in `upstream/`) intact so `git merge upstream/main` stays easy. Put harness design, docs, and (later) runtime code under `agent/` first; only add thin hooks into `native/` or `port/` when a later phase needs them.
+ORRRCSVS keeps upstream VSRustium (`native/`, `port/`, and the VS Code checkout in `upstream/`) intact so `git merge upstream/main` stays easy. Harness design, docs, and runtime crates live under `agent/` first; only add thin hooks into `native/` or `port/` when a later phase needs them.
+
+## Crates
+
+Separate Cargo workspace (not part of `native/` yet):
+
+```bash
+cd agent && cargo test -p agent-core
+```
+
+| Crate | Purpose |
+|---|---|
+| [`crates/agent-core`](crates/agent-core) | Loop, `MockProvider` + OpenAI-compatible provider, tools (`search`, `graphify_query`, …), context assembly, path policy, disk sessions |
+| [`crates/agent-cli`](crates/agent-cli) | Optional `orca-agent` CLI for harness testing outside the IDE |
+
+The Workbench links `agent-core` **in-process** (secondary side bar **Orca Agent**). No separate agent executable is required for chat.
+
+```bash
+cd native && cargo build -p app
+# optional CLI:
+cd agent && cargo run -p agent-cli -- --mock "hello"
+```
+
+API keys: set `ORR_AGENT_API_KEY` (optional `ORR_AGENT_API_BASE`); never commit secrets. Mock mode is the default in the panel until you toggle off the beaker.
 
 ## What belongs here
 
 - Harness architecture notes and sync docs (`docs/`, `SYNC.md`).
-- Future agent crates, prompts, tool schemas, and integration stubs—still under `agent/` until wired into the Cargo workspace on purpose.
+- Agent crates, prompts, tool schemas, and integration stubs under this workspace until intentionally wired into `native/`.
 - Overlay-only decisions that must not rewrite upstream ledger or 1:1 port rules.
 
 ## What does not belong here

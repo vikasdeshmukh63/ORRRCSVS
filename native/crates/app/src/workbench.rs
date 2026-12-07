@@ -81,6 +81,11 @@ mod icon_label;
 mod icon_select_box;
 mod settings_import;
 mod graphify;
+mod agent_chat;
+mod agent_chat_md;
+mod agent_editor;
+mod agent_secrets;
+mod agent_settings;
 pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;
 mod explorer_find;
 mod explorer_keyboard;
@@ -605,6 +610,7 @@ pub struct Workbench {
     debug_view: debug_view::DebugView,
     debug_console: debug_console::DebugConsole,
     problems: problems_view::ProblemsView,
+    agent_chat: agent_chat::AgentChat,
     problems_quick_fixes: problems_quick_fix::ProblemsQuickFixes,
     /// scrollLocking.ts `paneInitialScrollTop`: each visible code editor's model id and its scroll position when tracked.
     locked_scroll_panes: Vec<(u32, crate::editor::Scroll)>,
@@ -970,6 +976,7 @@ impl Workbench {
             debug_view: debug_view::DebugView::new(cx),
             debug_console: debug_console::DebugConsole::new(cx),
             problems: problems_view::ProblemsView::new(cx),
+            agent_chat: agent_chat::AgentChat::new(cx),
             problems_quick_fixes: Default::default(),
             locked_scroll_panes: Vec::new(),
             session_pins: HashMap::new(),
@@ -1110,6 +1117,8 @@ impl Workbench {
         workbench.register_profiles_editor_commands();
         workbench.register_settings_import_commands();
         workbench.register_graphify_commands();
+        workbench.register_agent_chat(cx);
+        workbench.register_agent_editor();
         workbench.register_workspace_trust_commands();
         workbench.register_workspace_trust_editor_commands();
         workbench.register_host_commands();
@@ -2132,16 +2141,22 @@ impl Workbench {
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
-    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the Orca logo
-    /// in place of upstream's, at the opacity of upstream's letterpress-*.svg for the theme kind.
+    /// Cursor-style empty editor (Orca logo + tips): only with an opened folder and no file in the editor group.
+    fn show_empty_folder_watermark(&self) -> bool {
+        self.workspace().is_some_and(|workspace| !workspace.folders.is_empty())
+    }
+
+    /// The letterpress of an empty group: the Orca emblem beside Cursor-style tip rows. Dark themes use a light
+    /// silhouette (black-on-dark was invisible); light themes use the dark silhouette.
     fn watermark(&self, size: f32) -> Div {
-        let opacity = match self.theme.kind {
-            ThemeKind::Dark => 0.3,
-            ThemeKind::Light => 0.1,
-            ThemeKind::HighContrastDark => 0.55,
-            ThemeKind::HighContrastLight => 0.35,
+        let (light_on_dark, opacity) = match self.theme.kind {
+            ThemeKind::Dark => (true, 0.55),
+            ThemeKind::Light => (false, 0.22),
+            ThemeKind::HighContrastDark => (true, 0.75),
+            ThemeKind::HighContrastLight => (false, 0.45),
         };
-        div().opacity(opacity).child(img(letterpress_path()).size(px(size)))
+        // PathBuf — not String: `img(String)` treats `C:\…` as a URI with scheme `C`, so the logo never loads.
+        div().opacity(opacity).child(img(letterpress_path(light_on_dark)).size(px(size)))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -2160,9 +2175,12 @@ impl Workbench {
         let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
         let problems = self.status_bar_entry("status.problems", "Problems", None, false, problems, cx);
+        let agent_item = self.agent_status_item(foreground, cx);
+        let agent = self.status_bar_entry("status.orcaAgent", "Orca Agent", None, false, agent_item, cx);
         let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
+        left.extend(agent);
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
         left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, false, message, cx)));
         left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
@@ -2253,14 +2271,19 @@ fn is_tahoe_or_newer() -> bool {
     false
 }
 
-/// The Orca letterpress PNG (black silhouette) is written once to the temporary folder for `img`.
-fn letterpress_path() -> String {
-    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("orca-letterpress-{}.png", std::process::id()));
-        std::fs::write(&path, include_bytes!("workbench/orca-letterpress.png")).expect("the temporary folder is writable");
-        path.to_string_lossy().into_owned()
+/// Writes the Orca letterpress once per process: light silhouette for dark UI, dark for light UI.
+fn letterpress_path(light_on_dark: bool) -> PathBuf {
+    static LIGHT: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        let path = std::env::temp_dir().join(format!("orca-letterpress-light-{}.png", std::process::id()));
+        std::fs::write(&path, include_bytes!("workbench/orca-letterpress-light.png")).expect("the temporary folder is writable");
+        path
     });
-    PATH.clone()
+    static DARK: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        let path = std::env::temp_dir().join(format!("orca-letterpress-dark-{}.png", std::process::id()));
+        std::fs::write(&path, include_bytes!("workbench/orca-letterpress-dark.png")).expect("the temporary folder is writable");
+        path
+    });
+    if light_on_dark { LIGHT.clone() } else { DARK.clone() }
 }
 
 /// CSS `text-transform: capitalize`, which modernUI fontRamp.css puts in place of the part titles' and the call stack

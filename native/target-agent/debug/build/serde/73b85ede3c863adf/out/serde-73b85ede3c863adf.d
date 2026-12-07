@@ -1,0 +1,14 @@
+E:\ORRRCSVS\native\target-agent\debug\build\serde/73b85ede3c863adf\out\serde-73b85ede3c863adf.d: C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\lib.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\integer128.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\mod.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\de.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\ser.rs E:\ORRRCSVS\native\target-agent\debug\build\serde/4ffc5c6e190a8ef1\out/private.rs
+
+E:\ORRRCSVS\native\target-agent\debug\build\serde/73b85ede3c863adf\out\libserde-73b85ede3c863adf.rlib: C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\lib.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\integer128.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\mod.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\de.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\ser.rs E:\ORRRCSVS\native\target-agent\debug\build\serde/4ffc5c6e190a8ef1\out/private.rs
+
+E:\ORRRCSVS\native\target-agent\debug\build\serde/73b85ede3c863adf\out\libserde-73b85ede3c863adf.rmeta: C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\lib.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\integer128.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\mod.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\de.rs C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\ser.rs E:\ORRRCSVS\native\target-agent\debug\build\serde/4ffc5c6e190a8ef1\out/private.rs
+
+C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\lib.rs:
+C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\integer128.rs:
+C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\mod.rs:
+C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\de.rs:
+C:\Users\vikas.deshmukh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.229\src\private\ser.rs:
+E:\ORRRCSVS\native\target-agent\debug\build\serde/4ffc5c6e190a8ef1\out/private.rs:
+
+# env-dep:OUT_DIR=E:\\ORRRCSVS\\native\\target-agent\\debug\\build\\serde/4ffc5c6e190a8ef1\\out

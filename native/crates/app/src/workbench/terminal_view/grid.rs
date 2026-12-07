@@ -39,8 +39,28 @@ pub struct CellMetrics {
 impl CellMetrics {
     pub fn measure(window: &Window, family: SharedString, font_size: f32, line_height: f32, letter_spacing: f32, normal_weight: FontWeight, bold_weight: FontWeight) -> Self {
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(family.clone()));
-        let char_width = f32::from(text_system.advance(font_id, px(font_size), 'W').map(|advance| advance.width).unwrap_or(px(font_size * 0.6)));
+        // Prefer layout_width over advance: on Windows, DirectWrite design metrics (GetDesignGlyphMetrics)
+        // are often wider than the hinted advances shape_line uses to paint, which opens every cell and
+        // looks like letter spacing. layout_width goes through the same CreateTextLayout path as painting.
+        let width_of = |font_id, c| f32::from(text_system.layout_width(font_id, px(font_size), c));
+        // GPUI's resolve_font silently falls through to Segoe UI / Helvetica when a face is missing
+        // (Menlo on Windows). A proportional face makes every cell as wide as 'W' and looks letter-spaced.
+        let mut family = family;
+        let mut font_id = text_system.resolve_font(&Font { weight: normal_weight, ..font(family.clone()) });
+        let wide = width_of(font_id, 'W');
+        let narrow = width_of(font_id, 'i');
+        if wide > 0. && (wide - narrow).abs() > wide * 0.05 {
+            let fallback: SharedString = if cfg!(target_os = "windows") {
+                "Consolas".into()
+            } else if cfg!(target_os = "macos") {
+                "Menlo".into()
+            } else {
+                "DejaVu Sans Mono".into()
+            };
+            family = fallback;
+            font_id = text_system.resolve_font(&Font { weight: normal_weight, ..font(family.clone()) });
+        }
+        let char_width = width_of(font_id, 'W').max(1.);
         let ascent = f32::from(text_system.ascent(font_id, px(font_size)));
         let descent = f32::from(text_system.descent(font_id, px(font_size))).abs();
         let char_height = ascent + descent;
@@ -472,17 +492,21 @@ fn paint_row_text(line: RowText, left: Pixels, baseline: Pixels, metrics: &CellM
     let shaped = window.text_system().shape_line(SharedString::from(line.text), font_size, &runs, None);
     let mut cell_index = 0;
     let mut cluster_x = px(0.);
+    // Snap each cell's first glyph to the column grid; combining marks keep a relative offset.
+    // Relying on the shaper's absolute x double-counted advances against cell_width on Windows.
+    let mut cell_origin_x = left + px(line.cells[0].column as f32 * metrics.cell_width);
     for run in &shaped.runs {
         for glyph in &run.glyphs {
             while cell_index + 1 < line.cells.len() && line.cells[cell_index + 1].start <= glyph.index {
                 cell_index += 1;
                 cluster_x = glyph.position.x;
+                cell_origin_x = left + px(line.cells[cell_index].column as f32 * metrics.cell_width);
             }
             if cell_index == 0 && glyph.index == 0 {
                 cluster_x = px(0.).min(glyph.position.x);
             }
             let cell = &line.cells[cell_index];
-            let x = left + px(cell.column as f32 * metrics.cell_width) + (glyph.position.x - cluster_x);
+            let x = cell_origin_x + (glyph.position.x - cluster_x);
             let origin = point(x, baseline);
             let result = if glyph.is_emoji {
                 window.paint_emoji(origin, run.font_id, glyph.id, font_size)

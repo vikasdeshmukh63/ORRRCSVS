@@ -71,14 +71,24 @@ pub enum Runtime {
 }
 
 impl Runtime {
-    /// The runtime next to the running executable (VSRustium.app ships bun in Contents/MacOS), else the one on PATH.
+    /// The runtime next to the running executable (VSRustium.app ships bun in Contents/MacOS; package-windows
+    /// ships bun.exe beside the Windows binary), else the one on PATH.
     pub fn executable(self) -> PathBuf {
-        let name = match self {
-            Runtime::Bun => "bun",
-            Runtime::Node => "node",
+        let names: &[&str] = match self {
+            #[cfg(windows)]
+            Runtime::Bun => &["bun.exe", "bun"],
+            #[cfg(not(windows))]
+            Runtime::Bun => &["bun"],
+            #[cfg(windows)]
+            Runtime::Node => &["node.exe", "node"],
+            #[cfg(not(windows))]
+            Runtime::Node => &["node"],
         };
-        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).filter(|path| path.is_file());
-        bundled.unwrap_or_else(|| PathBuf::from(name))
+        let bundled = std::env::current_exe().ok().and_then(|exe| {
+            let dir = exe.parent()?;
+            names.iter().map(|name| dir.join(name)).find(|path| path.is_file())
+        });
+        bundled.unwrap_or_else(|| PathBuf::from(names[0]))
     }
 
     fn runtime_args(self) -> &'static [&'static str] {

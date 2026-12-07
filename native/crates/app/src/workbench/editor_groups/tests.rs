@@ -458,12 +458,12 @@ fn edt_lists_each_groups_editors_under_its_label(cx: &mut TestAppContext) {
     assert_eq!(picks(ALL_PREFIX, "zzz", cx), ["No matching editors"]);
 }
 
-/// editorGroupWatermark.ts: an empty window lists its entries in order, without Open Chat, which is not ported.
+/// Empty-editor watermark: Cursor-style tip rows with Orca agent / panel / search / maximize chat.
 #[gpui::test]
 fn the_empty_window_watermark_lists_its_entries(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("watermark", &[], cx);
     let labels = workbench.read_with(cx, |workbench, _| workbench.watermark_entries(1).into_iter().map(|entry| entry.0).collect::<Vec<_>>());
-    assert_eq!(labels, ["Show All Commands", "Open Recent", "Open File or Folder", "New Untitled Text File"]);
+    assert_eq!(labels, ["New Agent", "Hide Terminal", "Search Files", "Maximize Chat"]);
 }
 
 const TAB_LABELS: [&str; 6] = [".gitignore", "a.ts", "b.tsx", "d.py", "Dockerfile", "e.rs"];

@@ -144,6 +144,15 @@ impl Registry {
         settings.extend(port);
         if cfg!(windows) {
             settings.extend(windows_settings());
+            // core-settings.json is a macOS dump (`Menlo, Monaco, …`). On Windows that first face is
+            // missing, so GPUI falls through to a proportional UI font and the terminal/editor look
+            // letter-spaced. Match `fontInfo.ts` EDITOR_FONT_DEFAULTS for Windows.
+            if let Some(schema) = settings.get_mut("editor.fontFamily") {
+                schema["default"] = json!("Consolas, 'Courier New', monospace");
+            }
+            if let Some(schema) = settings.get_mut("editor.fontSize") {
+                schema["default"] = json!(14);
+            }
         }
         for (key, schema) in settings {
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
