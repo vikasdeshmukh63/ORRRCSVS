@@ -219,6 +219,7 @@ impl Workbench {
         let command: String = pending.request.summary.chars().take(600).collect();
         let (title, note) = match pending.request.tool.as_str() {
             "web_fetch" => ("Fetch this page?", "Orca downloads it and reads the text."),
+            "web_search" => ("Search the web?", "Orca sends this search to DuckDuckGo and reads the results."),
             _ => ("Run this command?", "It runs in the workspace folder."),
         };
         Some(

@@ -14,6 +14,9 @@ pub struct RunTerminalArgs {
     pub cwd: Option<String>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    /// Start it and return at once (a dev server, a watcher).
+    #[serde(default)]
+    pub is_background: bool,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -40,20 +43,22 @@ fn shorten(body: String) -> String {
 #[async_trait]
 impl Tool for RunTerminalTool {
     fn name(&self) -> &str {
-        "run_terminal"
+        "run_terminal_cmd"
     }
 
     fn description(&self) -> &str {
-        "Run a shell command in the workspace (requires approval)."
+        "Propose a command to run in a shell at the workspace root; the user approves it before it runs. Use non-interactive flags          (e.g. --yes) and pipe pagers to cat (`git log | cat`). Set is_background for a command that does not finish by itself, such as a dev server.          Commands time out after timeout_ms (default 30000)."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string" },
-                "cwd": { "type": "string" },
-                "timeout_ms": { "type": "integer", "minimum": 1 }
+                "command": { "type": "string", "description": "The command to run" },
+                "is_background": { "type": "boolean", "description": "Start it and return without waiting" },
+                "cwd": { "type": "string", "description": "Folder to run it in, relative to the workspace" },
+                "timeout_ms": { "type": "integer", "minimum": 1 },
+                "explanation": { "type": "string", "description": "One sentence on why this command is run" }
             },
             "required": ["command"],
         })
@@ -82,9 +87,15 @@ impl Tool for RunTerminalTool {
             command
         };
         // No console window, no waiting on input, and the process dies with a timed-out or stopped run.
-        command.current_dir(&cwd).stdin(Stdio::null()).kill_on_drop(true);
+        command.current_dir(&cwd).stdin(Stdio::null());
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
+        if args.is_background {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            let child = command.spawn()?;
+            return Ok(ToolOutcome::ok(format!("started in the background (process {})", child.id().unwrap_or_default())));
+        }
+        command.kill_on_drop(true);
 
         let output = timeout(Duration::from_millis(args.timeout_ms), command.output())
             .await

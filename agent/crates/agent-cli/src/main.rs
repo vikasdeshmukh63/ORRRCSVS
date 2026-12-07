@@ -144,7 +144,7 @@ async fn main() -> Result<()> {
 
     if let Some(prompt) = args.prompt {
         let system = system_prompt(&workspace, settings.context_token_budget, args.mode.into()).await?;
-        run_turn(&agent, &system, prompt, args.json_events, &changes).await?;
+        run_turn(&agent, &workspace, &system, prompt, args.json_events, &changes).await?;
         return Ok(());
     }
 
@@ -210,12 +210,12 @@ async fn main() -> Result<()> {
             turn_config,
         );
         let system = system_prompt(&workspace, settings.context_token_budget, mode).await?;
-        run_turn(&turn, &system, line.to_owned(), false, &changes).await?;
+        run_turn(&turn, &workspace, &system, line.to_owned(), false, &changes).await?;
     }
     Ok(())
 }
 
-async fn run_turn(agent: &AgentLoop, system: &str, prompt: String, json_events: bool, changes: &ChangeTracker) -> Result<()> {
+async fn run_turn(agent: &AgentLoop, workspace: &std::path::Path, system: &str, prompt: String, json_events: bool, changes: &ChangeTracker) -> Result<()> {
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let _ = cancel_tx; // cancel reserved for Ctrl-C later
     let (events_tx, mut events_rx) = broadcast::channel(256);
@@ -224,7 +224,9 @@ async fn run_turn(agent: &AgentLoop, system: &str, prompt: String, json_events: 
     if !system.is_empty() {
         messages.push(Message::text(Role::System, system));
     }
-    messages.push(Message::text(Role::User, prompt));
+    // Files named with @ go in with the message, as in the IDE.
+    let attachments = agent_core::load_mentions(workspace, &prompt, 8_000, 16_000).await.unwrap_or_default();
+    messages.push(Message::text(Role::User, format!("{prompt}{}", agent_core::format_attachments(&attachments))));
 
     let runner = agent.run(messages, cancel_rx, events_tx);
     tokio::pin!(runner);
@@ -281,6 +283,8 @@ fn print_human(event: &AgentEvent) {
         AgentEvent::FileChanged { path, kind, added, removed, .. } => eprintln!("± {} {path} (+{added} -{removed})", kind.label()),
         AgentEvent::ApprovalRequested { name, summary, .. } => eprintln!("? {name} wants to run: {summary}"),
         AgentEvent::Notice { text } => eprintln!("note: {text}"),
+        AgentEvent::Todos { items } => eprintln!("todo:
+{}", agent_core::todo_markdown(items)),
         AgentEvent::Error { message } => eprintln!("error: {message}"),
         AgentEvent::Assistant { .. } | AgentEvent::Done { .. } => {}
     }

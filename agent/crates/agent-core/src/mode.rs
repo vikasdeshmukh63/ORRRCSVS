@@ -31,7 +31,21 @@ impl AgentMode {
 }
 
 /// Tools that only read.
-pub const READ_TOOLS: &[&str] = &["read_file", "list_dir", "find_files", "search", "git", "web_fetch", "graphify_query", "echo"];
+pub const READ_TOOLS: &[&str] = &[
+    "read_file",
+    "list_dir",
+    "codebase_search",
+    "grep_search",
+    "file_search",
+    "find_files",
+    "search",
+    "git",
+    "web_search",
+    "web_fetch",
+    "graphify_query",
+    "todo_write",
+    "echo",
+];
 
 /// Tools that change files or run commands.
-pub const WRITE_TOOLS: &[&str] = &["edit_file", "write_file", "apply_patch", "move_file", "delete_file", "run_terminal"];
+pub const WRITE_TOOLS: &[&str] = &["edit_file", "search_replace", "reapply", "write_file", "apply_patch", "move_file", "delete_file", "run_terminal_cmd", "run_terminal"];

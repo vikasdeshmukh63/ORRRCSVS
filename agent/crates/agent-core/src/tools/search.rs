@@ -4,19 +4,25 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use walkdir::WalkDir;
 
+use super::find_files::glob_matcher;
 use super::{Tool, ToolContext, ToolError, ToolOutcome};
 
 #[derive(Debug, Deserialize)]
 pub struct SearchArgs {
+    #[serde(alias = "query", alias = "regex")]
     pub pattern: String,
-    #[serde(default)]
+    #[serde(default, alias = "relative_workspace_path", alias = "directory")]
     pub path: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "include_pattern", alias = "include")]
     pub glob: Option<String>,
+    #[serde(default)]
+    pub exclude_pattern: Option<String>,
     #[serde(default = "default_max_matches")]
     pub max_matches: usize,
     #[serde(default)]
-    pub case_insensitive: bool,
+    pub case_sensitive: Option<bool>,
+    #[serde(default)]
+    pub case_insensitive: Option<bool>,
 }
 
 fn default_max_matches() -> usize {
@@ -27,45 +33,57 @@ pub struct SearchTool;
 
 pub(super) const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "upstream", "graphify-out", ".orca"];
 
+/// A filter on file paths from `*.ts`, `src/**/*.rs` or the older suffix form `.rs`.
+fn path_filter(pattern: Option<&str>) -> Result<Option<(String, Option<regex::Regex>)>, ToolError> {
+    let Some(pattern) = pattern.map(str::trim).filter(|pattern| !pattern.is_empty()) else { return Ok(None) };
+    let pattern = if pattern.starts_with('.') && !pattern.contains(['*', '?', '{', '/']) { format!("*{pattern}") } else { pattern.to_owned() };
+    let matcher = glob_matcher(&pattern)?;
+    Ok(Some((pattern, matcher)))
+}
+
 #[async_trait]
 impl Tool for SearchTool {
     fn name(&self) -> &str {
-        "search"
+        "grep_search"
     }
 
     fn description(&self) -> &str {
-        "Search workspace text files for a regex pattern; returns path:line:content hits."
+        "Fast exact text or regex search over the workspace's files (ripgrep-like). Best when you know the exact symbol, string or pattern; \
+         use codebase_search to find code by meaning. Escape regex special characters ( ) [ ] . * + ? to match them literally. \
+         Narrow it with include_pattern (a glob like *.ts) or exclude_pattern. Returns path:line:content, at most 50 matches."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "pattern": { "type": "string" },
-                "path": { "type": "string", "description": "Subdirectory relative to workspace" },
-                "glob": { "type": "string", "description": "Simple suffix filter, e.g. .rs or .md" },
-                "max_matches": { "type": "integer", "minimum": 1 },
-                "case_insensitive": { "type": "boolean" }
+                "query": { "type": "string", "description": "The regex to search for" },
+                "include_pattern": { "type": "string", "description": "Glob of files to include, e.g. *.ts" },
+                "exclude_pattern": { "type": "string", "description": "Glob of files to leave out" },
+                "case_sensitive": { "type": "boolean", "description": "Default: sensitive only when the query has a capital letter" },
+                "explanation": { "type": "string", "description": "One sentence on why this tool is used" }
             },
-            "required": ["pattern"],
+            "required": ["query"],
         })
     }
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
         let args: SearchArgs = serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))?;
+        let sensitive = args.case_sensitive.or(args.case_insensitive.map(|insensitive| !insensitive)).unwrap_or_else(|| args.pattern.chars().any(char::is_uppercase));
         let regex = RegexBuilder::new(&args.pattern)
-            .case_insensitive(args.case_insensitive)
+            .case_insensitive(!sensitive)
             .build()
+            .or_else(|_| RegexBuilder::new(&regex::escape(&args.pattern)).case_insensitive(!sensitive).build())
             .map_err(|error| ToolError::Message(format!("invalid regex: {error}")))?;
 
         let start = match args.path.as_deref() {
             Some(path) => cx.ensure_inside_workspace(std::path::Path::new(path))?,
             None => cx.workspace_root.clone(),
         };
-
-        let glob_suffix = args.glob.as_ref().map(|g| g.trim_start_matches('*').to_owned());
+        let include = path_filter(args.glob.as_deref())?;
+        let exclude = path_filter(args.exclude_pattern.as_deref())?;
         let root = cx.workspace_root.canonicalize().unwrap_or_else(|_| cx.workspace_root.clone());
-        let max = args.max_matches.max(1);
+        let max = args.max_matches.clamp(1, 200);
 
         let pattern = args.pattern.clone();
         let outcome = tokio::task::spawn_blocking(move || {
@@ -83,11 +101,12 @@ impl Tool for SearchTool {
                     continue;
                 }
                 let path = entry.path();
-                if let Some(suffix) = glob_suffix.as_deref() {
-                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if !name.ends_with(suffix) {
-                        continue;
-                    }
+                let rel = path.strip_prefix(&root).unwrap_or(path).display().to_string().replace('\\', "/");
+                if include.as_ref().is_some_and(|(pattern, matcher)| !super::find_files::matches_pattern(pattern, &rel, matcher.as_ref())) {
+                    continue;
+                }
+                if exclude.as_ref().is_some_and(|(pattern, matcher)| super::find_files::matches_pattern(pattern, &rel, matcher.as_ref())) {
+                    continue;
                 }
                 let Ok(content) = std::fs::read_to_string(path) else {
                     continue;
@@ -98,13 +117,8 @@ impl Tool for SearchTool {
                 }
                 for (idx, line) in content.lines().enumerate() {
                     if regex.is_match(line) {
-                        let rel = path
-                            .strip_prefix(&root)
-                            .unwrap_or(path)
-                            .display()
-                            .to_string()
-                            .replace('\\', "/");
-                        hits.push(format!("{rel}:{}:{line}", idx + 1));
+                        let shown: String = line.chars().take(300).collect();
+                        hits.push(format!("{rel}:{}:{shown}", idx + 1));
                         if hits.len() >= max {
                             break;
                         }

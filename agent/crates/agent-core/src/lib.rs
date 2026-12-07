@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod apply;
 mod approval;
 mod changes;
 mod checkpoint;
@@ -21,9 +22,11 @@ mod provider;
 mod session;
 mod settings;
 mod text_edit;
+mod tool_calls;
 mod tools;
 mod types;
 
+pub use apply::{ApplyModel, ProviderApply, has_markers, is_marker_line, merge_code_edit};
 pub use approval::{ApprovalRequest, Approver, AutoApprove, ChannelApprover, Decision, PendingApproval, approval_channel};
 pub use changes::{ChangeKind, ChangeSummary, ChangeTracker};
 pub use checkpoint::{CheckpointId, CheckpointMeta, CheckpointStore};
@@ -38,9 +41,11 @@ pub use policy::{PathPolicy, ProtectedAction};
 pub use provider::{AnthropicProvider, ChatRequest, MockProvider, OpenAiCompatibleProvider, Provider, ProviderStream};
 pub use session::{Session, SessionId, ThreadStore};
 pub use settings::{AgentSettings, ProviderKind};
-pub use text_edit::{TextAction, TextEdit, TextToolCall, parse_text_actions, parse_text_edits, protocol_prompt, strip_actions};
+pub use text_edit::{CodeEdit, TextAction, TextEdit, TextToolCall, parse_text_actions, parse_text_edits, protocol_prompt, strip_actions};
+pub use tool_calls::{calls_from_value, recover_tool_calls};
 pub use tools::{
-    ApplyPatchArgs, ApplyPatchTool, DeleteFileArgs, DeleteFileTool, EchoTool, EditFileArgs, EditFileTool, FindFilesArgs, FindFilesTool, GitTool, GraphifyQueryArgs,
+    AliasTool, ApplyPatchArgs, ApplyPatchTool, CodebaseSearchArgs, CodebaseSearchTool, DeleteFileArgs, DeleteFileTool, LastEdit, ReapplyArgs, ReapplyTool,
+    SearchReplaceArgs, SearchReplaceTool, TodoItem, TodoWriteTool, WebSearchArgs, WebSearchTool, todo_markdown, EchoTool, EditFileArgs, EditFileTool, FindFilesArgs, FindFilesTool, GitTool, GraphifyQueryArgs,
     GraphifyQueryTool, ListDirArgs, ListDirTool, MoveFileArgs, MoveFileTool, ReadFileArgs, ReadFileTool, RunTerminalArgs, RunTerminalTool, SearchArgs, SearchTool, Tool,
     ToolContext, ToolError, ToolOutcome, ToolRegistry, WebFetchArgs, WebFetchTool, WriteFileTool,
 };
@@ -66,8 +71,8 @@ mod mode_tests {
 
     #[test]
     fn agent_mode_allows_all_mvp_tools() {
-        for name in ["echo", "read_file", "list_dir", "search", "edit_file", "write_file", "delete_file", "apply_patch", "run_terminal", "graphify_query"] {
-            assert!(AgentMode::Agent.allows(name), "{name}");
+        for name in crate::ToolRegistry::mvp().definitions().iter().filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned)) {
+            assert!(AgentMode::Agent.allows(&name), "{name}");
         }
     }
 
@@ -76,7 +81,7 @@ mod mode_tests {
         assert!(AgentMode::Plan.allows("read_file"));
         assert!(AgentMode::Plan.allows("search"));
         assert!(AgentMode::Plan.allows("list_dir"));
-        for name in ["apply_patch", "edit_file", "write_file", "delete_file", "run_terminal"] {
+        for name in ["apply_patch", "edit_file", "search_replace", "reapply", "write_file", "delete_file", "run_terminal", "run_terminal_cmd"] {
             assert!(!AgentMode::Plan.allows(name), "{name}");
         }
     }

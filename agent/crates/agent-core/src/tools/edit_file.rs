@@ -1,20 +1,68 @@
+//! The editing tools, as Cursor's agent has them: `edit_file` (a lazy edit merged into the file by the apply step),
+//! `search_replace` (an exact replacement) and `reapply` (the last `edit_file` of a file again, through the apply model).
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::fs_util::{commit, is_uniform_crlf, read_text, resolve_write_target, stats_text, with_warning};
-use super::{Tool, ToolContext, ToolError, ToolOutcome};
+use super::fs_util::{WriteTarget, commit, is_uniform_crlf, read_text, resolve_write_target, stats_text, with_warning};
+use super::{LastEdit, Tool, ToolContext, ToolError, ToolOutcome};
+use crate::apply::{has_markers, is_marker_line, merge_code_edit};
+use crate::diff::unified_diff;
+
+/// Characters of the applied diff returned to the model, so it can check the edit.
+const RESULT_DIFF_CHARS: usize = 4_000;
 
 #[derive(Debug, Deserialize)]
 pub struct EditFileArgs {
+    #[serde(alias = "target_file", alias = "file_path", alias = "file")]
     pub path: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default, alias = "code", alias = "content", alias = "contents")]
+    pub code_edit: Option<String>,
+    /// The older exact-replacement form, still accepted.
+    #[serde(default)]
+    pub old_string: Option<String>,
+    #[serde(default)]
+    pub new_string: Option<String>,
+    #[serde(default)]
+    pub replace_all: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchReplaceArgs {
+    #[serde(alias = "path", alias = "target_file", alias = "file")]
+    pub file_path: String,
     pub old_string: String,
     pub new_string: String,
     #[serde(default)]
     pub replace_all: bool,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ReapplyArgs {
+    #[serde(alias = "path", alias = "file_path", alias = "file")]
+    pub target_file: String,
+}
+
 pub struct EditFileTool;
+pub struct SearchReplaceTool;
+pub struct ReapplyTool;
+
+fn parse<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, ToolError> {
+    serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))
+}
+
+/// What a write tool tells the model: the stats and the diff it made.
+fn edit_result(verb: &str, target: &WriteTarget, before: &str, after: &str, stats: &str) -> String {
+    let diff = unified_diff(&target.rel, before, after, 2);
+    let mut shown: String = diff.chars().take(RESULT_DIFF_CHARS).collect();
+    if diff.chars().count() > RESULT_DIFF_CHARS {
+        shown.push_str("\n… (diff cut)");
+    }
+    with_warning(format!("{verb} {} ({stats})\n\nThe applied change:\n```diff\n{shown}\n```", target.rel), target)
+}
 
 #[async_trait]
 impl Tool for EditFileTool {
@@ -23,38 +71,139 @@ impl Tool for EditFileTool {
     }
 
     fn description(&self) -> &str {
-        "Edit an existing file by replacing old_string with new_string. old_string must match the file exactly \
-         (indentation included) and be unique in it: include a few surrounding lines, or set replace_all. \
-         Read the file first. Prefer this over write_file for changes to existing files."
+        "Propose an edit to an existing file or create a new file. The edit is applied by a less capable apply step, so make it clear and unambiguous. \
+         In code_edit, write only the lines you change, with two or three unchanged lines around each change so it can be placed, and stand for each \
+         stretch of unchanged code you leave out with a comment `// ... existing code ...` (in the file's comment style, e.g. `<!-- ... existing code ... -->`). \
+         Never leave code out without that comment, or it is deleted. For a new file, write the whole file. Give one sentence of instructions saying what the edit does. \
+         The result shows the diff that was applied: check it."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Path relative to the workspace" },
-                "old_string": { "type": "string", "description": "Exact text to replace; must be unique unless replace_all" },
-                "new_string": { "type": "string", "description": "Replacement text" },
-                "replace_all": { "type": "boolean", "description": "Replace every occurrence" }
+                "target_file": { "type": "string", "description": "The file to edit or create, relative to the workspace" },
+                "instructions": { "type": "string", "description": "One sentence, in the first person, saying what the edit does, e.g. 'I am renaming the title.'" },
+                "code_edit": { "type": "string", "description": "Only the changed lines with a little context, and `// ... existing code ...` comments for unchanged code" }
             },
-            "required": ["path", "old_string", "new_string"],
+            "required": ["target_file", "instructions", "code_edit"],
         })
     }
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
-        let args: EditFileArgs = serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))?;
+        let args: EditFileArgs = parse(arguments)?;
+        if let Some(old) = &args.old_string {
+            let new = args.new_string.clone().unwrap_or_default();
+            return search_replace(cx, &args.path, old, &new, args.replace_all).await;
+        }
+        let Some(code_edit) = args.code_edit.filter(|code| !code.trim().is_empty()) else {
+            return Err(ToolError::Message("code_edit is empty: write the changed code, with `// ... existing code ...` for unchanged parts".into()));
+        };
         let target = resolve_write_target(cx, &args.path)?;
-        let before = read_text(&target.full, &target.rel)
-            .await?
-            .ok_or_else(|| ToolError::Message(format!("`{}` does not exist; use write_file to create it", target.rel)))?;
+        let Some(before) = read_text(&target.full, &target.rel).await? else {
+            if has_markers(&code_edit) && code_edit.lines().filter(|line| !is_marker_line(line) && !line.trim().is_empty()).count() < 3 {
+                return Err(ToolError::Message(format!("`{}` does not exist. To create it, write the whole file in code_edit", target.rel)));
+            }
+            let contents: String = code_edit.lines().filter(|line| !is_marker_line(line)).collect::<Vec<_>>().join("\n") + "\n";
+            let summary = commit(cx, &target, None, Some(contents.clone()), "edit_file").await?;
+            return Ok(ToolOutcome::ok(edit_result("created", &target, "", &contents, &stats_text(&summary))));
+        };
 
-        let after = apply_edit(&before, &args.old_string, &args.new_string, args.replace_all, &target.rel)?;
-        let summary = commit(cx, &target, Some(before), Some(after.text), "edit_file").await?;
-        let count = after.replacements;
-        Ok(ToolOutcome::ok(with_warning(
-            format!("edited {} ({}, {count} replacement{})", target.rel, stats_text(&summary), if count == 1 { "" } else { "s" }),
-            &target,
-        )))
+        let after = match merge_code_edit(&before, &code_edit) {
+            Ok(after) => after,
+            Err(reason) => match &cx.apply_model {
+                Some(model) => model
+                    .apply(&target.rel, &before, &args.instructions, &code_edit)
+                    .await
+                    .map_err(|error| ToolError::Message(format!("{reason}. The apply model failed too: {error}")))?,
+                None => return Err(ToolError::Message(reason)),
+            },
+        };
+        if after == before {
+            return Err(ToolError::Message(format!(
+                "the edit made no change to `{}`: the code in code_edit is already there, or it could not be placed. Read the file and try again",
+                target.rel
+            )));
+        }
+        cx.remember_edit(&target.rel, LastEdit { before: before.clone(), instructions: args.instructions.clone(), code_edit });
+        let summary = commit(cx, &target, Some(before.clone()), Some(after.clone()), "edit_file").await?;
+        Ok(ToolOutcome::ok(edit_result("edited", &target, &before, &after, &stats_text(&summary))))
+    }
+}
+
+#[async_trait]
+impl Tool for SearchReplaceTool {
+    fn name(&self) -> &str {
+        "search_replace"
+    }
+
+    fn description(&self) -> &str {
+        "Replace one exact piece of text in a file. old_string must be copied exactly from the file (indentation included) and be unique in it: \
+         include three to five lines of context around the change, or set replace_all. Best for small, precise edits; use edit_file for bigger ones."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "file_path": { "type": "string", "description": "The file, relative to the workspace" },
+                "old_string": { "type": "string", "description": "The exact text to replace, unique in the file" },
+                "new_string": { "type": "string", "description": "The text to put in its place" },
+                "replace_all": { "type": "boolean", "description": "Replace every occurrence" }
+            },
+            "required": ["file_path", "old_string", "new_string"],
+        })
+    }
+
+    async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
+        let args: SearchReplaceArgs = parse(arguments)?;
+        search_replace(cx, &args.file_path, &args.old_string, &args.new_string, args.replace_all).await
+    }
+}
+
+async fn search_replace(cx: &ToolContext, path: &str, old: &str, new: &str, replace_all: bool) -> Result<ToolOutcome, ToolError> {
+    let target = resolve_write_target(cx, path)?;
+    let before = read_text(&target.full, &target.rel)
+        .await?
+        .ok_or_else(|| ToolError::Message(format!("`{}` does not exist; create it with edit_file", target.rel)))?;
+    let edited = apply_edit(&before, old, new, replace_all, &target.rel)?;
+    let summary = commit(cx, &target, Some(before.clone()), Some(edited.text.clone()), "search_replace").await?;
+    let count = edited.replacements;
+    let stats = format!("{}, {count} replacement{}", stats_text(&summary), if count == 1 { "" } else { "s" });
+    Ok(ToolOutcome::ok(edit_result("edited", &target, &before, &edited.text, &stats)))
+}
+
+#[async_trait]
+impl Tool for ReapplyTool {
+    fn name(&self) -> &str {
+        "reapply"
+    }
+
+    fn description(&self) -> &str {
+        "Apply the last edit_file of a file again with the smarter apply model. Use it right after an edit_file whose diff is not what you meant."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": { "target_file": { "type": "string", "description": "The file whose last edit to apply again" } },
+            "required": ["target_file"],
+        })
+    }
+
+    async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
+        let args: ReapplyArgs = parse(arguments)?;
+        let target = resolve_write_target(cx, &args.target_file)?;
+        let Some(last) = cx.last_edit(&target.rel) else {
+            return Err(ToolError::Message(format!("no edit_file of `{}` in this run to apply again", target.rel)));
+        };
+        let Some(model) = &cx.apply_model else {
+            return Err(ToolError::Message("no apply model is available".into()));
+        };
+        let current = read_text(&target.full, &target.rel).await?.unwrap_or_default();
+        let after = model.apply(&target.rel, &last.before, &last.instructions, &last.code_edit).await.map_err(ToolError::Message)?;
+        let summary = commit(cx, &target, Some(current.clone()), Some(after.clone()), "reapply").await?;
+        Ok(ToolOutcome::ok(edit_result("reapplied", &target, &current, &after, &stats_text(&summary))))
     }
 }
 
@@ -67,7 +216,7 @@ pub(super) struct Edited {
 /// Replace `old` with `new` in `before`, working in LF and restoring CRLF when the file is uniformly CRLF.
 pub(super) fn apply_edit(before: &str, old: &str, new: &str, replace_all: bool, shown: &str) -> Result<Edited, ToolError> {
     if old.is_empty() {
-        return Err(ToolError::Message("old_string is empty; use write_file to create or replace a whole file".into()));
+        return Err(ToolError::Message("old_string is empty; use edit_file to create or rewrite a file".into()));
     }
     if old == new {
         return Err(ToolError::Message("old_string and new_string are identical".into()));

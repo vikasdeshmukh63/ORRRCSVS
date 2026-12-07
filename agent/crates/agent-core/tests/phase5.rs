@@ -200,10 +200,12 @@ async fn agent_mode_offers_the_edit_tools_and_hides_the_legacy_alias() {
     run(provider, LoopConfig::new(&dir), None, "x").await;
     let requests = requests.lock().unwrap();
     let names: Vec<String> = requests[0].tools.iter().filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned)).collect();
-    for expected in ["edit_file", "write_file", "delete_file", "list_dir", "read_file", "search", "run_terminal"] {
+    for expected in ["codebase_search", "read_file", "list_dir", "grep_search", "file_search", "edit_file", "search_replace", "delete_file", "reapply", "run_terminal_cmd", "web_search", "todo_write"] {
         assert!(names.iter().any(|name| name == expected), "missing {expected}: {names:?}");
     }
-    assert!(!names.iter().any(|name| name == "apply_patch"));
+    for hidden in ["apply_patch", "write_file", "search", "find_files", "run_terminal"] {
+        assert!(!names.iter().any(|name| name == hidden), "{hidden} is offered: {names:?}");
+    }
 }
 
 const BLOCK: &str = "src/a.rs\n```\n<<<<<<< SEARCH\nfn b() {}\n=======\nfn b() { 2 }\n>>>>>>> REPLACE\n```\n";
@@ -226,7 +228,7 @@ async fn a_model_without_tool_calling_edits_through_search_replace_blocks() {
     let requests = requests.lock().unwrap();
     assert!(requests[0].tools.is_empty(), "no tool schemas for a model that can't use them");
     let system = requests[0].messages[0].plain_text();
-    assert!(system.starts_with("base system") && system.contains("SEARCH/REPLACE"), "{system}");
+    assert!(system.starts_with("base system") && system.contains("existing code"), "{system}");
 }
 
 #[tokio::test]
@@ -259,7 +261,7 @@ async fn a_model_that_rejects_tools_mid_run_switches_to_text_edits_without_losin
     let requests = requests.lock().unwrap();
     assert!(!requests[0].tools.is_empty(), "first try offers tools");
     assert!(requests[1].tools.is_empty(), "the retry does not");
-    assert!(requests[1].messages[0].plain_text().contains("SEARCH/REPLACE"));
+    assert!(requests[1].messages[0].plain_text().contains("existing code"));
     assert!(result.events.iter().any(|event| matches!(event, AgentEvent::Notice { .. })));
 }
 

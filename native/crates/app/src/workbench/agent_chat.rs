@@ -174,6 +174,7 @@ enum UiUpdate {
     ToolFinished { name: String, content: String, is_error: bool },
     FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
     Notice(String),
+    Todos(Vec<agent_core::TodoItem>),
     Approval(PendingApproval),
     Done,
     Error(String),
@@ -181,7 +182,22 @@ enum UiUpdate {
 
 /// Tools whose success is shown as an edit card instead of a tool line.
 fn is_edit_tool(name: &str) -> bool {
-    matches!(name, "edit_file" | "write_file" | "apply_patch" | "move_file" | "delete_file")
+    matches!(name, "edit_file" | "search_replace" | "reapply" | "write_file" | "apply_patch" | "move_file" | "delete_file")
+}
+
+/// A reply as the chat shows it: the actions it holds (code-block edits and tool blocks of a model without tool
+/// calling, tool calls written as JSON) appear as cards and tool lines of their own, so they are left out here.
+fn reply_for_display(text: &str, text_mode: bool) -> String {
+    static TOOLS: std::sync::OnceLock<ToolRegistry> = std::sync::OnceLock::new();
+    let text = if text_mode { agent_core::strip_actions(text) } else { text.to_owned() };
+    if !text.contains("\"name\"") {
+        return text;
+    }
+    let tools = TOOLS.get_or_init(ToolRegistry::mvp);
+    match agent_core::recover_tool_calls(&text, |name| tools.get(name).is_some()) {
+        Some((_, rest)) => rest,
+        None => text,
+    }
 }
 
 impl Workbench {
@@ -585,6 +601,15 @@ impl Workbench {
                             workbench.agent_refresh_changes();
                             workbench.scroll_agent_chat_to_bottom();
                         }
+                        UiUpdate::Todos(items) => {
+                            workbench.flush_streaming_assistant();
+                            let line = ChatLine { role: "todos".into(), text: agent_core::todo_markdown(&items).into(), ..Default::default() };
+                            match workbench.agent_chat.lines.iter_mut().rev().find(|line| line.role.as_ref() == "todos") {
+                                Some(existing) => *existing = line,
+                                None => workbench.agent_chat.lines.push(line),
+                            }
+                            workbench.scroll_agent_chat_to_bottom();
+                        }
                         UiUpdate::Notice(text) => {
                             workbench.agent_chat.text_mode = true;
                             // The same notice comes with every turn of a model like this: say it once.
@@ -650,7 +675,7 @@ impl Workbench {
     fn flush_streaming_assistant(&mut self) {
         if !self.agent_chat.streaming.is_empty() {
             let text = std::mem::take(&mut self.agent_chat.streaming);
-            let text = if self.agent_chat.text_mode { agent_core::strip_actions(&text) } else { text };
+            let text = reply_for_display(&text, self.agent_chat.text_mode);
             if !text.trim().is_empty() {
                 self.agent_chat.lines.push(ChatLine { role: "agent".into(), text: text.into(), ..Default::default() });
             }
@@ -697,7 +722,7 @@ impl Workbench {
             for (index, line) in self.agent_chat.lines.iter().enumerate() {
                 transcript.push(self.render_chat_line(Some(index), line, &pal, bubble, error_fg, cx));
             }
-            let streaming_text = if self.agent_chat.text_mode { agent_core::strip_actions(&self.agent_chat.streaming) } else { self.agent_chat.streaming.clone() };
+            let streaming_text = reply_for_display(&self.agent_chat.streaming, self.agent_chat.text_mode);
             if !streaming_text.trim().is_empty() {
                 let streaming = ChatLine { role: "agent".into(), text: streaming_text.into(), ..Default::default() };
                 transcript.push(self.render_chat_line(None, &streaming, &pal, bubble, error_fg, cx));
@@ -1021,6 +1046,19 @@ impl Workbench {
                 Some(card) => self.render_edit_card(card, fg, muted, code_bg, cx),
                 None => div().w_full().text_size(px(11.)).text_color(muted).child(line.text.clone()).into_any_element(),
             },
+            "todos" => div()
+                .w_full()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(gpui::Rgba { a: 0.25, ..muted })
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted).child("To-dos"))
+                .child(self.render_markdown(&line.blocks(), pal, &scope, cx))
+                .into_any_element(),
             "tool" => div().w_full().px(px(2.)).text_size(px(11.)).text_color(muted).child(format!("› {}", line.text)).into_any_element(),
             "tool_error" => div().w_full().px(px(2.)).text_size(px(11.)).text_color(error_fg).child(format!("› {}", line.text)).into_any_element(),
             "error" => div()
@@ -1307,6 +1345,7 @@ fn run_agent_thread(
                         AgentEvent::ToolFinished { name, content, is_error, .. } => UiUpdate::ToolFinished { name, content, is_error },
                         AgentEvent::FileChanged { path, kind, added, removed, diff } => UiUpdate::FileChanged { path, kind, added, removed, diff },
                         AgentEvent::Notice { text } => UiUpdate::Notice(text),
+                        AgentEvent::Todos { items } => UiUpdate::Todos(items),
                         AgentEvent::ApprovalRequested { .. } => continue,
                         AgentEvent::Done { .. } => {
                             let _ = ui_tx.unbounded_send(UiUpdate::Done);
@@ -1357,12 +1396,24 @@ mod tests {
 
     #[test]
     fn writes_are_edit_cards_and_reads_are_tool_lines() {
-        for name in ["edit_file", "write_file", "apply_patch", "delete_file"] {
+        for name in ["edit_file", "search_replace", "reapply", "write_file", "apply_patch", "delete_file"] {
             assert!(is_edit_tool(name), "{name}");
         }
-        for name in ["read_file", "list_dir", "search", "run_terminal"] {
+        for name in ["read_file", "list_dir", "grep_search", "codebase_search", "run_terminal_cmd", "todo_write"] {
             assert!(!is_edit_tool(name), "{name}");
         }
+    }
+
+    #[test]
+    fn tool_calls_written_as_json_are_not_shown_as_text() {
+        let reply = "I'll fix the title.
+{\"name\": \"edit_file\", \"arguments\": {\"target_file\": \"a.html\", \"code_edit\": \"x\"}}";
+        assert_eq!(reply_for_display(reply, false), "I'll fix the title.");
+        assert_eq!(reply_for_display("```json
+{\"name\": \"my-app\"}
+```", false), "```json
+{\"name\": \"my-app\"}
+```");
     }
 
     #[test]

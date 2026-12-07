@@ -1,6 +1,7 @@
 //! Typed tools with JSON schemas for the provider and a shared execution context.
 
 mod apply_patch;
+mod codebase_search;
 mod delete_file;
 mod echo;
 mod edit_file;
@@ -13,16 +14,19 @@ mod move_file;
 mod read_file;
 mod run_terminal;
 mod search;
+mod todo_write;
 mod web_fetch;
+mod web_search;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use crate::apply::ApplyModel;
 use crate::changes::ChangeTracker;
 use crate::error::AgentError;
 use crate::loop_::AgentEvent;
@@ -30,9 +34,10 @@ use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 
 pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool, WriteFileTool};
+pub use codebase_search::{CodebaseSearchArgs, CodebaseSearchTool};
 pub use delete_file::{DeleteFileArgs, DeleteFileTool};
 pub use echo::EchoTool;
-pub use edit_file::{EditFileArgs, EditFileTool};
+pub use edit_file::{EditFileArgs, EditFileTool, ReapplyArgs, ReapplyTool, SearchReplaceArgs, SearchReplaceTool};
 pub use find_files::{FindFilesArgs, FindFilesTool};
 pub use git::GitTool;
 pub use graphify_query::{GraphifyQueryArgs, GraphifyQueryTool};
@@ -41,7 +46,9 @@ pub use move_file::{MoveFileArgs, MoveFileTool};
 pub use read_file::{ReadFileArgs, ReadFileTool};
 pub use run_terminal::{RunTerminalArgs, RunTerminalTool};
 pub use search::{SearchArgs, SearchTool};
+pub use todo_write::{TodoItem, TodoWriteTool, todo_markdown};
 pub use web_fetch::{WebFetchArgs, WebFetchTool};
+pub use web_search::{WebSearchArgs, WebSearchTool};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -73,6 +80,15 @@ impl ToolOutcome {
     }
 }
 
+/// The last `edit_file` of a file in a run, for `reapply`.
+#[derive(Clone, Debug)]
+pub struct LastEdit {
+    /// The file before that edit.
+    pub before: String,
+    pub instructions: String,
+    pub code_edit: String,
+}
+
 /// Workspace-scoped context every tool receives.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -87,6 +103,12 @@ pub struct ToolContext {
     pub changes: ChangeTracker,
     /// Where tools report `FileChanged`; `None` outside a running loop.
     pub events: Option<broadcast::Sender<AgentEvent>>,
+    /// Rewrites a file when `edit_file`'s own merge can not place an edit; `None` leaves such edits failed.
+    pub apply_model: Option<Arc<dyn ApplyModel>>,
+    /// The last `edit_file` per file, for `reapply`.
+    pub edits: Arc<Mutex<HashMap<String, LastEdit>>>,
+    /// The run's task list (`todo_write`).
+    pub todos: Arc<Mutex<Vec<TodoItem>>>,
 }
 
 impl ToolContext {
@@ -99,7 +121,18 @@ impl ToolContext {
             auto_checkpoint: true,
             changes: ChangeTracker::new(),
             events: None,
+            apply_model: None,
+            edits: Arc::default(),
+            todos: Arc::default(),
         }
+    }
+
+    pub(crate) fn remember_edit(&self, path: &str, edit: LastEdit) {
+        self.edits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(path.to_owned(), edit);
+    }
+
+    pub(crate) fn last_edit(&self, path: &str) -> Option<LastEdit> {
+        self.edits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(path).cloned()
     }
 
     pub fn resolve(&self, relative: &Path) -> PathBuf {
@@ -148,6 +181,41 @@ pub trait Tool: Send + Sync {
     }
 }
 
+/// A tool under another name: an older name kept callable but not offered to the model.
+pub struct AliasTool {
+    name: &'static str,
+    target: Arc<dyn Tool>,
+}
+
+impl AliasTool {
+    pub fn new(name: &'static str, target: Arc<dyn Tool>) -> Self {
+        Self { name, target }
+    }
+}
+
+#[async_trait]
+impl Tool for AliasTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        self.target.description()
+    }
+
+    fn parameters_schema(&self) -> Value {
+        self.target.parameters_schema()
+    }
+
+    async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
+        self.target.call(arguments, cx).await
+    }
+
+    fn hidden(&self) -> bool {
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
@@ -185,22 +253,35 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Default tool set: read, list, find, search, git, web, edit, write, move, delete, terminal, graphify.
+    /// Cursor's agent tool set (codebase_search, read_file, list_dir, grep_search, file_search, edit_file,
+    /// search_replace, delete_file, reapply, run_terminal_cmd, web_search, todo_write) plus git, web_fetch,
+    /// move_file and graphify_query. Earlier names stay callable as hidden aliases.
     pub fn mvp() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(EchoTool));
+        registry.register(Arc::new(CodebaseSearchTool));
         registry.register(Arc::new(ReadFileTool));
         registry.register(Arc::new(ListDirTool));
-        registry.register(Arc::new(FindFilesTool));
-        registry.register(Arc::new(SearchTool));
-        registry.register(Arc::new(GitTool));
-        registry.register(Arc::new(WebFetchTool));
+        let grep: Arc<dyn Tool> = Arc::new(SearchTool);
+        registry.register(grep.clone());
+        registry.register(Arc::new(AliasTool::new("search", grep)));
+        let file_search: Arc<dyn Tool> = Arc::new(FindFilesTool);
+        registry.register(file_search.clone());
+        registry.register(Arc::new(AliasTool::new("find_files", file_search)));
         registry.register(Arc::new(EditFileTool));
+        registry.register(Arc::new(SearchReplaceTool));
+        registry.register(Arc::new(ReapplyTool));
         registry.register(Arc::new(WriteFileTool));
+        registry.register(Arc::new(ApplyPatchTool));
         registry.register(Arc::new(MoveFileTool));
         registry.register(Arc::new(DeleteFileTool));
-        registry.register(Arc::new(ApplyPatchTool));
-        registry.register(Arc::new(RunTerminalTool));
+        let terminal: Arc<dyn Tool> = Arc::new(RunTerminalTool);
+        registry.register(terminal.clone());
+        registry.register(Arc::new(AliasTool::new("run_terminal", terminal)));
+        registry.register(Arc::new(WebSearchTool));
+        registry.register(Arc::new(WebFetchTool));
+        registry.register(Arc::new(GitTool));
+        registry.register(Arc::new(TodoWriteTool));
         registry.register(Arc::new(GraphifyQueryTool));
         registry
     }

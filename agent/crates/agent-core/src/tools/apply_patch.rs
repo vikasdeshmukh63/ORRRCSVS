@@ -7,8 +7,10 @@ use super::{Tool, ToolContext, ToolError, ToolOutcome};
 
 #[derive(Debug, Deserialize)]
 pub struct ApplyPatchArgs {
+    #[serde(alias = "target_file", alias = "file_path", alias = "file")]
     pub path: String,
     /// Full new file contents.
+    #[serde(alias = "content", alias = "code", alias = "code_edit")]
     pub contents: String,
 }
 
@@ -54,6 +56,11 @@ impl Tool for WriteFileTool {
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
         let args: ApplyPatchArgs = serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))?;
         write_contents(args, cx, "write_file").await
+    }
+
+    /// Cursor's agent creates files with edit_file; this stays callable by name for the text protocol and old scripts.
+    fn hidden(&self) -> bool {
+        true
     }
 }
 

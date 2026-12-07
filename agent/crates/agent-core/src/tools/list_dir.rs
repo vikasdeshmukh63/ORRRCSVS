@@ -8,7 +8,7 @@ use super::{Tool, ToolContext, ToolError, ToolOutcome};
 
 #[derive(Debug, Deserialize)]
 pub struct ListDirArgs {
-    #[serde(default)]
+    #[serde(default, alias = "relative_workspace_path", alias = "directory", alias = "dir")]
     pub path: Option<String>,
     #[serde(default = "default_depth")]
     pub depth: usize,
@@ -29,14 +29,14 @@ impl Tool for ListDirTool {
     }
 
     fn description(&self) -> &str {
-        "List files and folders under a workspace folder (default: the root). Folders end with `/`. depth 1-3."
+        "List the contents of a folder. A quick way to discover the layout before using more targeted tools like grep_search or reading files. Folders end with `/`; depth 1-3."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Folder relative to the workspace; default the root" },
+                "relative_workspace_path": { "type": "string", "description": "Folder relative to the workspace; default the root" },
                 "depth": { "type": "integer", "minimum": 1, "maximum": 3 }
             },
         })

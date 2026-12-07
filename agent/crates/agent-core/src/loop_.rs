@@ -7,6 +7,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tokio::sync::{broadcast, watch};
 
+use crate::apply::ProviderApply;
 use crate::approval::{ApprovalRequest, Approver, Decision, approval_summary, needs_approval};
 use crate::changes::{ChangeKind, ChangeTracker};
 use crate::context::mode_guide;
@@ -14,9 +15,10 @@ use crate::error::{AgentError, AgentResult};
 use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 use crate::provider::{ChatRequest, Provider, ProviderStream};
-use crate::text_edit::{TextAction, TextEdit, clean_path, is_placeholder_path, parse_text_actions, protocol_prompt};
-use crate::tools::{ToolContext, ToolOutcome, ToolRegistry};
-use crate::types::{Message, Role, ToolCall, ToolResultMessage};
+use crate::text_edit::{TextAction, clean_path, is_placeholder_path, parse_text_actions, protocol_prompt};
+use crate::tool_calls::recover_tool_calls;
+use crate::tools::{TodoItem, ToolContext, ToolOutcome, ToolRegistry};
+use crate::types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};
 
 /// Characters of one tool's output sent back to a model that runs tools through text blocks.
 const TOOL_RESULT_CHARS: usize = 12_000;
@@ -24,19 +26,28 @@ const TOOL_RESULT_CHARS: usize = 12_000;
 /// Characters of a file shown back to a model whose edit did not match it.
 const FILE_ECHO_CHARS: usize = 8_000;
 
+/// Tools that edit one file named by a path argument: their failures show the model the file's text.
+const FILE_EDIT_TOOLS: &[&str] = &["edit_file", "search_replace", "reapply"];
+
+/// Tools whose path argument names a file (not a folder): a wrong or `@` path is mapped to the file meant.
+const FILE_PATH_TOOLS: &[&str] = &["read_file", "edit_file", "search_replace", "reapply", "delete_file", "write_file", "apply_patch"];
+
+/// Argument names that hold a file path, Cursor's and the older ones.
+const PATH_KEYS: &[&str] = &["target_file", "file_path", "path", "file"];
+
 #[derive(Clone)]
 pub struct LoopConfig {
     pub workspace_root: PathBuf,
     pub mode: AgentMode,
     pub model: String,
     pub max_steps: usize,
-    /// When true, `run_terminal` is allowed for this run without asking.
+    /// When true, `run_terminal_cmd` and the web tools are allowed for this run without asking.
     pub terminal_approved: bool,
     pub path_policy: PathPolicy,
     pub auto_checkpoint: bool,
     /// Receives every file the agent writes. Keep a clone to list, diff, keep or undo the changes.
     pub changes: ChangeTracker,
-    /// Asked before `run_terminal` runs (unless `terminal_approved`). Without one the tool refuses.
+    /// Asked before a tool that needs consent runs (unless `terminal_approved`). Without one such tools refuse.
     pub approver: Option<Arc<dyn Approver>>,
 }
 
@@ -81,6 +92,8 @@ pub enum AgentEvent {
     FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
     /// The loop is waiting for the user to allow a tool call.
     ApprovalRequested { id: String, name: String, summary: String },
+    /// The run's task list changed (`todo_write`).
+    Todos { items: Vec<TodoItem> },
     /// Something the user should know about the run (for example, the model can not call tools).
     Notice { text: String },
     Done { outcome: LoopOutcome },
@@ -98,6 +111,14 @@ pub struct AgentLoop {
     provider: Arc<dyn Provider>,
     tools: ToolRegistry,
     config: LoopConfig,
+}
+
+/// What one run keeps between its steps.
+struct RunState {
+    /// Tools the user allowed for the rest of the run.
+    approved_for_run: HashSet<String>,
+    /// Files the user named with `@`: where a call goes when the model writes a wrong or placeholder path.
+    mentions: Vec<String>,
 }
 
 /// Resolves when cancel is signaled; never resolves if the sender is gone without signaling.
@@ -130,15 +151,14 @@ impl AgentLoop {
     }
 
     fn tool_context(&self, events: &broadcast::Sender<AgentEvent>) -> ToolContext {
-        ToolContext {
-            workspace_root: self.config.workspace_root.clone(),
-            mode: self.config.mode,
-            terminal_approved: self.config.terminal_approved,
-            path_policy: self.config.path_policy.clone(),
-            auto_checkpoint: self.config.auto_checkpoint,
-            changes: self.config.changes.clone(),
-            events: Some(events.clone()),
-        }
+        let mut cx = ToolContext::new(self.config.workspace_root.clone(), self.config.mode);
+        cx.terminal_approved = self.config.terminal_approved;
+        cx.path_policy = self.config.path_policy.clone();
+        cx.auto_checkpoint = self.config.auto_checkpoint;
+        cx.changes = self.config.changes.clone();
+        cx.events = Some(events.clone());
+        cx.apply_model = Some(Arc::new(ProviderApply::new(self.provider.clone(), self.config.model.clone())));
+        cx
     }
 
     /// Run until the model stops calling tools, the step budget is hit, or cancel is signaled.
@@ -147,13 +167,13 @@ impl AgentLoop {
         let mut steps = 0;
         // A model that rejects tool schemas (e.g. Ollama `llama3`) is switched to the text protocol below.
         let mut tools_enabled = self.provider.supports_tools(&self.config.model);
-        let mut text_edit = false;
+        let mut text_mode = false;
         if !tools_enabled {
-            text_edit = self.enter_text_mode(mode, &mut messages, &events);
+            text_mode = self.enter_text_mode(mode, &mut messages, &events);
         }
-        // Files the user named with `@`: where an edit goes when the model writes a wrong or placeholder path.
-        let mentions = self.mentioned_files(&messages);
-        let mut approved_for_run: HashSet<String> = HashSet::new();
+        let mut state = RunState { approved_for_run: HashSet::new(), mentions: self.mentioned_files(&messages) };
+        // One context for the whole run, so the task list and `reapply`'s memory last from step to step.
+        let cx = self.tool_context(&events);
 
         loop {
             if *cancel.borrow() {
@@ -187,21 +207,28 @@ impl AgentLoop {
             if tools_rejected {
                 // The model refused tool schemas before generating anything: ask again without them.
                 tools_enabled = false;
-                text_edit = self.enter_text_mode(mode, &mut messages, &events);
+                text_mode = self.enter_text_mode(mode, &mut messages, &events);
                 steps -= 1;
                 continue;
             }
 
-            let assistant = finished.ok_or_else(|| AgentError::Provider("provider ended without a finished message".into()))?;
+            let mut assistant = finished.ok_or_else(|| AgentError::Provider("provider ended without a finished message".into()))?;
+            if !text_mode && assistant.tool_calls.as_ref().is_none_or(Vec::is_empty) {
+                // A model that was offered tools but wrote the call as JSON text: make it the call it meant.
+                if let Some((calls, rest)) = recover_tool_calls(&assistant.plain_text(), |name| self.tools.get(name).is_some()) {
+                    let calls = calls.into_iter().enumerate().map(|(index, call)| ToolCall { id: format!("call_{steps}_{index}"), name: call.name, arguments: call.arguments }).collect();
+                    assistant.tool_calls = Some(calls);
+                    assistant.content = vec![ContentPart::Text { text: rest }];
+                }
+            }
             let _ = events.send(AgentEvent::Assistant { message: assistant.clone() });
             let tool_calls = assistant.tool_calls.clone().unwrap_or_default();
             let reply_text = assistant.plain_text();
             messages.push(assistant);
 
             if tool_calls.is_empty() {
-                if text_edit {
-                    let cx = self.tool_context(&events);
-                    if let Some(feedback) = self.apply_text_actions(&reply_text, steps, &cx, &cancel, &mut approved_for_run, &events, &mentions).await {
+                if text_mode {
+                    if let Some(feedback) = self.apply_text_actions(&reply_text, steps, &cx, &cancel, &mut state, &events).await {
                         // Tools ran or some blocks failed: give the model the results and let it go on.
                         if *cancel.borrow() {
                             return Ok(self.finish(messages, steps, true, &events));
@@ -213,15 +240,14 @@ impl AgentLoop {
                 return Ok(self.finish(messages, steps, false, &events));
             }
 
-            let cx = self.tool_context(&events);
             for call in tool_calls {
-                let (content, is_error) = self.dispatch(&call, &cx, &cancel, &mut approved_for_run, &events).await;
+                let (content, is_error) = self.dispatch(&call, &cx, &cancel, &mut state, &events).await;
                 messages.push(ToolResultMessage { tool_call_id: call.id, name: call.name, content, is_error }.into());
             }
         }
     }
 
-    /// Switch the run to the text protocol (SEARCH/REPLACE edits and `tool` blocks). Always true.
+    /// Switch the run to the text protocol (code-block edits and `tool` blocks). Always true.
     fn enter_text_mode(&self, mode: AgentMode, messages: &mut Vec<Message>, events: &broadcast::Sender<AgentEvent>) -> bool {
         // The usual guide says "call edit_file"; a model that can't would copy that, so the protocol replaces it.
         if let Some(system) = messages.iter_mut().find(|message| message.role == Role::System) {
@@ -233,7 +259,7 @@ impl AgentLoop {
         add_system_note(messages, &protocol_prompt(mode, &self.tools.definitions_for(mode)));
         let text = if mode == AgentMode::Agent {
             format!(
-                "`{}` can't call tools itself, so Orca runs the tool blocks and SEARCH/REPLACE edits it writes. A model with tool support (for example qwen2.5-coder or llama3.1) is more reliable.",
+                "`{}` can't call tools itself, so Orca applies the code blocks and runs the tool blocks it writes. A model with tool support (for example qwen2.5-coder or llama3.1) is more reliable.",
                 self.config.model
             )
         } else {
@@ -257,14 +283,16 @@ impl AgentLoop {
         found
     }
 
-    /// The file an edit block means. Small models write `path/to/file`, `@file` or a bare name; this maps those to a
-    /// real file: the path as written, else a file the user mentioned, else the one file with that name.
-    fn resolve_text_path(&self, raw: &str, creating: bool, mentions: &[String]) -> String {
+    /// The file a call means. Models write `path/to/file`, `@file`, `@root/@file` or a bare name; this maps those to a
+    /// real file: the path as written when it is a file, else a file the user mentioned with that name, else the path
+    /// itself when its folder exists (a new file), else the one file in the workspace with that name. A path-less
+    /// whole-file write (`creating`) is never sent to the mentioned file, which it would overwrite.
+    fn resolve_path(&self, raw: &str, mentions: &[String], creating: bool) -> String {
         let root = &self.config.workspace_root;
         let path = clean_path(raw).unwrap_or_else(|| raw.trim().trim_start_matches('@').replace('\\', "/"));
         let placeholder = is_placeholder_path(&path);
         let is_file = |candidate: &str| !candidate.is_empty() && root.join(candidate).is_file();
-        if !placeholder && (is_file(&path) || creating) {
+        if !placeholder && is_file(&path) {
             return path;
         }
         let name = path.rsplit('/').next().unwrap_or("");
@@ -273,9 +301,15 @@ impl AgentLoop {
                 return found.clone();
             }
         }
-        // No name to go by: the one file the user mentioned (never for a new file, which would overwrite it).
         if (path.is_empty() || placeholder && name.is_empty()) && !creating && mentions.len() == 1 {
             return mentions[0].clone();
+        }
+        let folder_exists = match path.rsplit_once('/') {
+            Some((folder, _)) => root.join(folder).is_dir(),
+            None => true,
+        };
+        if !placeholder && folder_exists {
+            return path;
         }
         if !name.is_empty() {
             let skip = ["node_modules", ".git", "target", "upstream", ".orca", "graphify-out"];
@@ -292,21 +326,57 @@ impl AgentLoop {
         path
     }
 
-    /// Run the actions a reply wrote, in order: SEARCH/REPLACE edits and `tool` blocks, all through the normal
-    /// tools. Returns the message to send the model next when it should go on: a tool ran (it needs the output) or an
-    /// edit failed (it must resend). Edits that all worked end the turn.
-    #[allow(clippy::too_many_arguments)]
+    /// `call`'s arguments with its file path resolved (`resolve_path`).
+    fn resolve_arguments(&self, call: &ToolCall, mentions: &[String]) -> serde_json::Value {
+        let mut arguments = call.arguments.clone();
+        if !FILE_PATH_TOOLS.contains(&call.name.as_str()) {
+            return arguments;
+        }
+        if let Some(object) = arguments.as_object_mut() {
+            for key in PATH_KEYS {
+                if let Some(serde_json::Value::String(raw)) = object.get(*key) {
+                    let creating = matches!(call.name.as_str(), "write_file" | "apply_patch");
+                    let resolved = self.resolve_path(raw, mentions, creating);
+                    object.insert((*key).to_owned(), serde_json::Value::String(resolved));
+                    break;
+                }
+            }
+        }
+        arguments
+    }
+
+    /// The file's current text, for a model whose edit did not match it.
+    fn file_echo(&self, call: &ToolCall, cx: &ToolContext, mentions: &[String]) -> Option<String> {
+        let arguments = self.resolve_arguments(call, mentions);
+        let path = PATH_KEYS.iter().find_map(|key| arguments.get(*key).and_then(serde_json::Value::as_str))?.to_owned();
+        let full = cx.ensure_inside_workspace(std::path::Path::new(&path)).ok()?;
+        let text = std::fs::read_to_string(full).ok()?;
+        let shown: String = text.chars().take(FILE_ECHO_CHARS).collect();
+        let cut = if text.chars().count() > FILE_ECHO_CHARS { "\n… (file continues; read the rest with read_file start_line_one_indexed/end_line_one_indexed_inclusive)" } else { "" };
+        Some(format!("\n\nThe file `{path}` currently contains:\n```\n{shown}{cut}\n```"))
+    }
+
+    /// Run the actions a reply wrote, in order: code-block and SEARCH/REPLACE edits and `tool` blocks (or tool calls
+    /// written as bare JSON), all through the normal tools. Returns the message to send the model next when it should
+    /// go on: a tool ran (it needs the output) or an edit failed (it must resend). Edits that all worked end the turn.
     async fn apply_text_actions(
         &self,
         reply: &str,
         step: usize,
         cx: &ToolContext,
         cancel: &watch::Receiver<bool>,
-        approved_for_run: &mut HashSet<String>,
+        state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
-        mentions: &[String],
     ) -> Option<String> {
-        let actions = parse_text_actions(reply, |name| self.tools.get(name).is_some());
+        let is_tool = |name: &str| self.tools.get(name).is_some();
+        let mut actions = parse_text_actions(reply, is_tool);
+        if !actions.iter().any(|action| matches!(action, TextAction::Tool(_))) {
+            if let Some((calls, _)) = recover_tool_calls(reply, is_tool) {
+                actions.extend(calls.into_iter().map(TextAction::Tool));
+            }
+        }
+        let can_edit = self.config.mode.allows("edit_file");
+        actions.retain(|action| can_edit || matches!(action, TextAction::Tool(_)));
         if actions.is_empty() {
             return None;
         }
@@ -318,35 +388,40 @@ impl AgentLoop {
                 break;
             }
             let id = format!("text_{step}_{index}");
-            match action {
-                TextAction::Edit(mut edit) => {
-                    edit.path = self.resolve_text_path(&edit.path, edit.search.trim().is_empty(), mentions);
+            let (call, is_edit) = match action {
+                TextAction::Edit(edit) => {
+                    let mut edit = edit;
+                    edit.path = self.resolve_path(&edit.path, &state.mentions, edit.search.trim().is_empty());
                     if edit.path.is_empty() {
                         edit_failed = true;
-                        report.push(format!("### edit block {}\nfailed: no file path. Write the file's path on its own line above the fence.", index + 1));
+                        report.push(format!("### edit block {}\nfailed: no file path. Name the file after the language in the fence, like ```html:index.html", index + 1));
                         continue;
                     }
-                    let (content, is_error) = self.dispatch_edit(&edit, id, cx, cancel, approved_for_run, events).await;
+                    let (content, is_error) = self.dispatch_text_edit(&edit, id, cx, cancel, state, events).await;
                     edit_failed |= is_error;
                     let mut line = format!("### edit {}\n{}{}", edit.path, if is_error { "failed: " } else { "" }, content.lines().next().unwrap_or(""));
-                    // A model that guessed the file's text gets the real text to copy from.
-                    if is_error && !edit.search.trim().is_empty() {
-                        if let Some(text) = cx.ensure_inside_workspace(std::path::Path::new(&edit.path)).ok().and_then(|full| std::fs::read_to_string(full).ok()) {
-                            let shown: String = text.chars().take(FILE_ECHO_CHARS).collect();
-                            let cut = if text.chars().count() > FILE_ECHO_CHARS { "\n… (file continues; read the rest with read_file start_line/end_line)" } else { "" };
-                            line.push_str(&format!("\nThe file `{}` currently contains:\n```\n{shown}{cut}\n```", edit.path));
+                    if is_error {
+                        if let Some(echo) = self.file_echo(&edit.to_tool_call(String::new()), cx, &state.mentions) {
+                            line.push_str(&echo);
                         }
                     }
                     report.push(line);
+                    continue;
                 }
-                TextAction::Tool(call) => {
-                    ran_tool = true;
-                    let shown = call.arguments.to_string();
-                    let call = ToolCall { id, name: call.name, arguments: call.arguments };
-                    let (content, is_error) = self.dispatch(&call, cx, cancel, approved_for_run, events).await;
-                    let content: String = content.chars().take(TOOL_RESULT_CHARS).collect();
-                    report.push(format!("### {} {}\n{}{}", call.name, shown, if is_error { "failed: " } else { "" }, content));
-                }
+                TextAction::Code(edit) => (edit.to_tool_call(id), true),
+                TextAction::Tool(call) => (ToolCall { id, name: call.name, arguments: call.arguments }, false),
+            };
+            let shown = call.arguments.to_string();
+            let (content, is_error) = self.dispatch(&call, cx, cancel, state, events).await;
+            if is_edit {
+                edit_failed |= is_error;
+                let path = self.resolve_arguments(&call, &state.mentions).get("target_file").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                let first = content.lines().next().unwrap_or("");
+                report.push(format!("### edit {path}\n{}{}", if is_error { "failed: " } else { "" }, if is_error { content.as_str() } else { first }));
+            } else {
+                ran_tool = true;
+                let content: String = content.chars().take(TOOL_RESULT_CHARS).collect();
+                report.push(format!("### {} {}\n{}{}", call.name, shown, if is_error { "failed: " } else { "" }, content));
             }
         }
         if !edit_failed && !ran_tool {
@@ -354,30 +429,30 @@ impl AgentLoop {
         }
         let mut text = format!("Results of your actions:\n\n{}", report.join("\n\n"));
         if edit_failed {
-            text.push_str("\n\nResend only the failed edit blocks, corrected. Copy SEARCH text exactly from the file; read the file with the read_file tool if you are not sure of its text.");
+            text.push_str("\n\nResend only the failed edits, corrected: copy the unchanged lines around each change exactly from the file shown above.");
         } else {
             text.push_str("\n\nContinue with the task. When it is done, reply with a short summary and no more blocks.");
         }
         Some(text)
     }
 
-    /// One edit block as a tool call, shown to the host as a single call. An edit whose text ends mid-line (a minified
-    /// file) is retried without the line break the block adds.
-    async fn dispatch_edit(
+    /// One SEARCH/REPLACE block as a tool call. An edit whose text ends mid-line (a minified file) is retried without the
+    /// line break the block adds.
+    async fn dispatch_text_edit(
         &self,
-        edit: &TextEdit,
+        edit: &crate::text_edit::TextEdit,
         id: String,
         cx: &ToolContext,
         cancel: &watch::Receiver<bool>,
-        approved_for_run: &mut HashSet<String>,
+        state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
     ) -> (String, bool) {
         let call = edit.to_tool_call(id.clone());
         let _ = events.send(AgentEvent::ToolStarted { name: call.name.clone(), id: id.clone() });
-        let (mut content, mut is_error) = self.run_call(&call, cx, cancel, approved_for_run, events).await;
+        let (mut content, mut is_error) = self.run_call(&call, cx, cancel, state, events).await;
         if is_error {
             if let Some(trimmed) = edit.without_trailing_newline() {
-                let (second, second_error) = self.run_call(&trimmed.to_tool_call(id.clone()), cx, cancel, approved_for_run, events).await;
+                let (second, second_error) = self.run_call(&trimmed.to_tool_call(id.clone()), cx, cancel, state, events).await;
                 if !second_error {
                     (content, is_error) = (second, false);
                 }
@@ -387,18 +462,25 @@ impl AgentLoop {
         (content, is_error)
     }
 
-    /// Run one tool call: mode check, approval, execution, events. Always yields a result for the model.
+    /// Run one tool call: mode check, approval, execution, events. Always yields a result for the model; a failed edit
+    /// also carries the file's text, so the model can copy from it instead of guessing again.
     async fn dispatch(
         &self,
         call: &ToolCall,
         cx: &ToolContext,
         cancel: &watch::Receiver<bool>,
-        approved_for_run: &mut HashSet<String>,
+        state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
     ) -> (String, bool) {
         let _ = events.send(AgentEvent::ToolStarted { name: call.name.clone(), id: call.id.clone() });
-        let (content, is_error) = self.run_call(call, cx, cancel, approved_for_run, events).await;
+        let (content, is_error) = self.run_call(call, cx, cancel, state, events).await;
         let _ = events.send(AgentEvent::ToolFinished { name: call.name.clone(), id: call.id.clone(), content: content.clone(), is_error });
+        let mut content = content;
+        if is_error && FILE_EDIT_TOOLS.contains(&call.name.as_str()) {
+            if let Some(echo) = self.file_echo(call, cx, &state.mentions) {
+                content.push_str(&echo);
+            }
+        }
         (content, is_error)
     }
 
@@ -407,22 +489,24 @@ impl AgentLoop {
         call: &ToolCall,
         cx: &ToolContext,
         cancel: &watch::Receiver<bool>,
-        approved_for_run: &mut HashSet<String>,
+        state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
     ) -> (String, bool) {
         if !self.config.mode.allows(&call.name) {
             return (format!("tool `{}` is not allowed in {} mode", call.name, self.config.mode.as_str()), true);
         }
         let Some(tool) = self.tools.get(&call.name) else {
-            return (format!("unknown tool `{}`", call.name), true);
+            let known: Vec<String> = self.tools.definitions_for(self.config.mode).iter().filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned)).collect();
+            return (format!("unknown tool `{}`; the tools are: {}", call.name, known.join(", ")), true);
         };
+        let arguments = self.resolve_arguments(call, &state.mentions);
 
         let mut call_cx = cx.clone();
         if needs_approval(&call.name) && !call_cx.terminal_approved {
-            if approved_for_run.contains(&call.name) {
+            if state.approved_for_run.contains(&call.name) {
                 call_cx.terminal_approved = true;
             } else if let Some(approver) = &self.config.approver {
-                let summary = approval_summary(&call.name, &call.arguments);
+                let summary = approval_summary(&call.name, &arguments);
                 let _ = events.send(AgentEvent::ApprovalRequested { id: call.id.clone(), name: call.name.clone(), summary: summary.clone() });
                 let request = ApprovalRequest { id: call.id.clone(), tool: call.name.clone(), summary };
                 let decision = tokio::select! {
@@ -432,7 +516,7 @@ impl AgentLoop {
                 match decision {
                     Decision::Allow => call_cx.terminal_approved = true,
                     Decision::AllowForRun => {
-                        approved_for_run.insert(call.name.clone());
+                        state.approved_for_run.insert(call.name.clone());
                         call_cx.terminal_approved = true;
                     }
                     Decision::Deny => return (format!("the user did not allow `{}`", call.name), true),
@@ -440,7 +524,7 @@ impl AgentLoop {
             }
         }
 
-        let outcome = match tool.call(call.arguments.clone(), &call_cx).await {
+        let outcome = match tool.call(arguments, &call_cx).await {
             Ok(outcome) => outcome,
             Err(error) => ToolOutcome::err(error.to_string()),
         };

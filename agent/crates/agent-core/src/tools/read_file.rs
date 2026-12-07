@@ -7,15 +7,18 @@ use super::{Tool, ToolContext, ToolError, ToolOutcome};
 
 #[derive(Debug, Deserialize)]
 pub struct ReadFileArgs {
+    #[serde(alias = "target_file", alias = "file_path", alias = "file")]
     pub path: String,
     #[serde(default)]
     pub max_bytes: Option<usize>,
     /// First line to return, 1-based.
-    #[serde(default)]
+    #[serde(default, alias = "start_line_one_indexed")]
     pub start_line: Option<usize>,
     /// Last line to return, inclusive.
-    #[serde(default)]
+    #[serde(default, alias = "end_line_one_indexed_inclusive")]
     pub end_line: Option<usize>,
+    #[serde(default)]
+    pub should_read_entire_file: bool,
 }
 
 /// What a read returns when the caller sets no limit: a big file must not flood the conversation.
@@ -45,19 +48,21 @@ impl Tool for ReadFileTool {
     }
 
     fn description(&self) -> &str {
-        "Read a UTF-8 text file under the workspace root. Large files are cut; pass start_line and end_line (1-based) to read a part."
+        "Read the contents of a file. Read the whole file (should_read_entire_file) when it is small or you are about to edit it; for a long file, \
+         read the part you need with start_line_one_indexed and end_line_one_indexed_inclusive, and read more when what you saw is not enough."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Path relative to the workspace" },
-                "start_line": { "type": "integer", "minimum": 1 },
-                "end_line": { "type": "integer", "minimum": 1 },
-                "max_bytes": { "type": "integer", "minimum": 1 }
+                "target_file": { "type": "string", "description": "The file to read, relative to the workspace" },
+                "should_read_entire_file": { "type": "boolean", "description": "Read the whole file" },
+                "start_line_one_indexed": { "type": "integer", "minimum": 1, "description": "First line to read" },
+                "end_line_one_indexed_inclusive": { "type": "integer", "minimum": 1, "description": "Last line to read" },
+                "explanation": { "type": "string", "description": "One sentence on why this tool is used" }
             },
-            "required": ["path"],
+            "required": ["target_file"],
         })
     }
 
@@ -70,7 +75,8 @@ impl Tool for ReadFileTool {
         let bytes = fs::read(&path).await.map_err(|error| ToolError::Message(format!("cannot read `{}`: {error}", args.path)))?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
 
-        let (mut body, note) = match slice_lines(&text, args.start_line, args.end_line) {
+        let (start, end) = if args.should_read_entire_file { (None, None) } else { (args.start_line, args.end_line) };
+        let (mut body, note) = match slice_lines(&text, start, end) {
             Some((part, from, to, total)) => (part, Some(format!("\n[lines {from}-{to} of {total}]"))),
             None => (text, None),
         };

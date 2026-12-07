@@ -7,6 +7,7 @@ use super::{Tool, ToolContext, ToolError, ToolOutcome};
 
 #[derive(Debug, Deserialize)]
 pub struct DeleteFileArgs {
+    #[serde(alias = "target_file", alias = "file_path", alias = "file")]
     pub path: String,
 }
 
@@ -19,14 +20,17 @@ impl Tool for DeleteFileTool {
     }
 
     fn description(&self) -> &str {
-        "Delete one text file under the workspace. The user can undo it from the change list."
+        "Delete a file. Fails gracefully when the file does not exist or can not be deleted. The user can undo it from the change list."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
-            "properties": { "path": { "type": "string", "description": "Path relative to the workspace" } },
-            "required": ["path"],
+            "properties": {
+                "target_file": { "type": "string", "description": "The file to delete, relative to the workspace" },
+                "explanation": { "type": "string", "description": "One sentence on why this tool is used" }
+            },
+            "required": ["target_file"],
         })
     }
 

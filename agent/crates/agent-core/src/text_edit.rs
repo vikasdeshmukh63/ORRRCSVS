@@ -3,7 +3,10 @@
 //! The model writes its actions in the reply and the loop runs them through the normal tools, so permissions,
 //! approvals and change tracking apply unchanged. Two kinds of action:
 //!
-//! - **Edits**, Aider's SEARCH/REPLACE blocks, which become `edit_file` or `write_file` calls:
+//! - **Edits**, Cursor's code blocks labelled with the language and the file (```` ```js:src/app.js ````), holding the
+//!   changed code with `// ... existing code ...` for what is left out; each becomes an `edit_file` call. A code block
+//!   right under a line that is only a path counts too. Aider's SEARCH/REPLACE blocks are still read, as
+//!   `search_replace` or `write_file` calls:
 //!
 //!   ````text
 //!   src/main.rs
@@ -35,7 +38,7 @@ use crate::mode::AgentMode;
 use crate::types::ToolCall;
 
 /// Tools the text protocol does not list: edits have their own blocks, `echo` is a test tool.
-const NOT_LISTED: &[&str] = &["edit_file", "write_file", "apply_patch", "echo"];
+const NOT_LISTED: &[&str] = &["edit_file", "search_replace", "write_file", "apply_patch", "reapply", "echo"];
 
 /// The instruction appended to the system prompt when the model can not call tools. `tools` are the
 /// definitions offered in `mode` (`ToolRegistry::definitions_for`).
@@ -60,7 +63,7 @@ pub fn protocol_prompt(mode: AgentMode, tools: &[Value]) -> String {
     }
     if !listed.is_empty() {
         text.push_str("### Tools\nTo use a tool, write a block like this (one JSON object, or a list of them). Orca runs it and sends you the result in the next message; then continue.\n\n");
-        text.push_str("```tool\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"src/app.js\"}}\n```\n\n");
+        text.push_str("```tool\n{\"name\": \"read_file\", \"arguments\": {\"target_file\": \"src/app.js\"}}\n```\n\n");
         text.push_str("Arguments marked `?` are optional. Available tools:\n");
         text.push_str(&listed);
         text.push('\n');
@@ -69,24 +72,36 @@ pub fn protocol_prompt(mode: AgentMode, tools: &[Value]) -> String {
     if mode == AgentMode::Agent {
         text.push_str(
             "### Editing files\n\
-Edit a file with a SEARCH/REPLACE block. Write the real path of the file on its own line as plain text, directly above the opening fence (not inside a code block, no @), then the fenced block:\n\n\
-src/app.js\n\
-```\n\
-<<<<<<< SEARCH\n\
-const title = \"Old\";\n\
-=======\n\
-const title = \"New\";\n\
->>>>>>> REPLACE\n\
+To change a file, write a code block whose opening fence names the language and the file's path, separated by a colon. Put in it the code that changes with two or three unchanged lines above and below it, and write a comment `... existing code ...` (in the file's comment style) wherever you leave unchanged code out. Orca applies the block to the file. For example:\n\n\
+```js:src/app.js\n\
+// ... existing code ...\n\
+function render() {\n\
+  const title = \"New title\";\n\
+  return title;\n\
+}\n\
+// ... existing code ...\n\
 ```\n\n\
-Rules: SEARCH must match the file exactly (copy it character for character, with its indentation) and appear once, so include enough neighbouring text to be unique. Keep blocks small; use several blocks for several changes. To create a file or replace one completely, leave SEARCH empty and put the whole file in REPLACE. \
-The path is relative to the workspace root; when the user names a file with @, use that file's path. If you have not seen the file's text, read it with the read_file tool first. \
-Do not paste code into the chat instead of editing, and never use the example path above. \
-Keep changes focused, and after the edits say in a sentence or two what you changed.\n\n",
+Rules: the path is relative to the workspace root; when the user names a file with @, use that file's path, and never use the example path above. To create a file, put the whole file in the block. Copy the unchanged lines exactly from the file; if you have not seen the file, read it with the read_file tool first. \
+Do not paste code for the user to apply: every block with a path is applied. Use one block per file. Keep changes focused, and after the edits say in a sentence or two what you changed.\n\n",
         );
     } else {
         text.push_str("This mode can not change files: explain or plan instead.\n\n");
     }
     text
+}
+
+/// A Cursor-style code block for one file: the changed code, with `... existing code ...` for what is left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeEdit {
+    pub path: String,
+    pub code: String,
+}
+
+impl CodeEdit {
+    /// The `edit_file` call that applies this block.
+    pub fn to_tool_call(&self, id: String) -> ToolCall {
+        ToolCall { id, name: "edit_file".into(), arguments: json!({ "target_file": self.path, "instructions": "", "code_edit": self.code }) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +122,7 @@ pub struct TextToolCall {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextAction {
     Edit(TextEdit),
+    Code(CodeEdit),
     Tool(TextToolCall),
 }
 
@@ -141,7 +157,7 @@ pub fn parse_text_edits(text: &str) -> Vec<TextEdit> {
         .into_iter()
         .filter_map(|action| match action {
             TextAction::Edit(edit) => Some(edit),
-            TextAction::Tool(_) => None,
+            TextAction::Code(_) | TextAction::Tool(_) => None,
         })
         .collect()
 }
@@ -154,6 +170,7 @@ pub fn parse_text_actions(text: &str, is_tool: impl Fn(&str) -> bool) -> Vec<Tex
     let mut last_path = String::new();
     // Set while inside a fence that holds SEARCH/REPLACE blocks: its closing line is not a new fence.
     let mut inside_edit_fence = false;
+    let mut pending_path: Option<String> = None;
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
@@ -179,17 +196,25 @@ pub fn parse_text_actions(text: &str, is_tool: impl Fn(&str) -> bool) -> Vec<Tex
             // A fence around SEARCH/REPLACE blocks is walked into, not skipped.
             if body.iter().any(|inner| is_search_marker(inner)) {
                 inside_edit_fence = true;
+                pending_path = None;
                 index += 1;
                 continue;
             }
             let info = line.trim_start().trim_start_matches('`').trim().to_ascii_lowercase();
             let labelled = matches!(info.as_str(), "tool" | "tool_call" | "tool_use" | "tools");
             let candidate = labelled || matches!(info.as_str(), "" | "json" | "jsonc");
+            let mut calls = Vec::new();
             if candidate && close.is_some() {
-                for call in parse_tool_json(&body.join("\n")) {
-                    if labelled || is_tool(&call.name) {
-                        actions.push(TextAction::Tool(call));
-                    }
+                calls = parse_tool_json(&body.join("\n")).into_iter().filter(|call| labelled || is_tool(&call.name)).collect();
+            }
+            if !calls.is_empty() || labelled {
+                actions.extend(calls.into_iter().map(TextAction::Tool));
+            } else if names_file_only(&lines, index, body_end) {
+                // The path in a fence of its own, for the block that follows.
+                pending_path = body.iter().find_map(|inner| clean_path(inner.trim()));
+            } else if close.is_some() {
+                if let Some(path) = code_block_path(&lines, index, pending_path.take()) {
+                    actions.push(TextAction::Code(CodeEdit { path, code: join_lines(body) }));
                 }
             }
             index = body_end + 1;
@@ -221,6 +246,7 @@ pub fn strip_actions(text: &str) -> String {
             break;
         }
     };
+    let mut after_path_fence = false;
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
@@ -231,11 +257,10 @@ pub fn strip_actions(text: &str) -> String {
             let info = fence_info(line);
             let holds_edit = body.iter().any(|inner| is_search_marker(inner));
             // A fence that only names the file, right before the fence with the block (a habit of small models).
-            let names_file = body.iter().filter(|inner| !inner.trim().is_empty()).count() == 1 && body.iter().any(|inner| clean_path(inner.trim()).is_some()) && {
-                let next = (body_end + 1..lines.len()).find(|&at| !lines[at].trim().is_empty());
-                next.is_some_and(|at| is_fence(lines[at]) && (at + 1..lines.len()).take_while(|&k| lines[k].trim() != "```").any(|k| is_search_marker(lines[k])))
-            };
-            if holds_edit || is_tool_label(&info) || names_file {
+            let names_file = close.is_some() && names_file_only(&lines, index, body_end);
+            let code_edit = !names_file && !holds_edit && (after_path_fence || code_block_path(&lines, index, None).is_some());
+            after_path_fence = names_file;
+            if holds_edit || is_tool_label(&info) || names_file || code_edit {
                 for flag in keep.iter_mut().take(body_end.saturating_add(1)).skip(index) {
                     *flag = false;
                 }
@@ -279,25 +304,42 @@ fn parse_tool_json(body: &str) -> Vec<TextToolCall> {
     if !(body.starts_with('{') || body.starts_with('[')) {
         return Vec::new();
     }
-    let Ok(value) = serde_json::from_str::<Value>(body) else { return Vec::new() };
-    let items = match value {
-        Value::Array(items) => items,
-        other => vec![other],
-    };
-    items
-        .into_iter()
-        .filter_map(|item| {
-            let object = item.as_object()?;
-            let name = object.get("name").or_else(|| object.get("tool")).and_then(Value::as_str)?.to_owned();
-            let arguments = ["arguments", "parameters", "args", "input"].iter().find_map(|key| object.get(*key)).cloned().unwrap_or_else(|| json!({}));
-            // Some models send the arguments as a JSON string.
-            let arguments = match arguments {
-                Value::String(text) => serde_json::from_str(&text).unwrap_or_else(|_| json!({})),
-                other => other,
-            };
-            Some(TextToolCall { name, arguments })
-        })
-        .collect()
+    serde_json::from_str::<Value>(body).map(|value| crate::tool_calls::calls_from_value(&value)).unwrap_or_default()
+}
+
+/// A fence whose body is one path line, followed by another fence: the path of that next block.
+fn names_file_only(lines: &[&str], open: usize, body_end: usize) -> bool {
+    let body: Vec<&str> = lines[open + 1..body_end.min(lines.len())].iter().copied().filter(|line| !line.trim().is_empty()).collect();
+    body.len() == 1
+        && clean_path(body[0].trim()).is_some()
+        && (body_end + 1..lines.len()).find(|&at| !lines[at].trim().is_empty()).is_some_and(|at| is_fence(lines[at]))
+}
+
+/// The file a code block edits: `lang:path` (or a bare path) after the fence, else the path the block before named,
+/// else a line just above that is only a path. None for an ordinary code block.
+fn code_block_path(lines: &[&str], open: usize, pending: Option<String>) -> Option<String> {
+    let info = lines[open].trim_start().trim_start_matches('`').trim();
+    if let Some((language, path)) = info.split_once(':') {
+        if !language.contains(char::is_whitespace) {
+            if let Some(path) = clean_path(path) {
+                return Some(path);
+            }
+        }
+    }
+    if info.contains('.') || info.contains('/') {
+        if let Some(path) = clean_path(info) {
+            return Some(path);
+        }
+    }
+    if pending.is_some() {
+        return pending;
+    }
+    let above = (0..open).rev().find(|&at| !lines[at].trim().is_empty())?;
+    let line = lines[above].trim();
+    if line.starts_with("```") {
+        return None;
+    }
+    clean_path(line)
 }
 
 /// The file name above a block: the nearest line that is not blank or a fence, when it reads like a path.
@@ -351,7 +393,7 @@ impl TextEdit {
         } else {
             ToolCall {
                 id,
-                name: "edit_file".into(),
+                name: "search_replace".into(),
                 arguments: json!({ "path": self.path, "old_string": self.search, "new_string": self.replace }),
             }
         }
@@ -407,7 +449,25 @@ mod tests {
         let create = TextEdit { path: "n.txt".into(), search: String::new(), replace: "hi\n".into() };
         assert_eq!(create.to_tool_call("1".into()).name, "write_file");
         let edit = TextEdit { path: "n.txt".into(), search: "a\n".into(), replace: "b\n".into() };
-        assert_eq!(edit.to_tool_call("2".into()).name, "edit_file");
+        assert_eq!(edit.to_tool_call("2".into()).name, "search_replace");
+    }
+
+    #[test]
+    fn a_code_block_labelled_with_a_path_is_an_edit() {
+        let reply = "I'll retitle it.\n\n```html:index.html\n<!-- ... existing code ... -->\n<title>Digital Twin</title>\n<!-- ... existing code ... -->\n```\nDone.";
+        let actions = parse_text_actions(reply, |_| false);
+        assert_eq!(actions, vec![TextAction::Code(CodeEdit { path: "index.html".into(), code: "<!-- ... existing code ... -->\n<title>Digital Twin</title>\n<!-- ... existing code ... -->\n".into() })]);
+        assert_eq!(strip_actions(reply), "I'll retitle it.\n\nDone.");
+    }
+
+    #[test]
+    fn a_code_block_under_a_path_line_or_path_fence_is_an_edit_and_plain_code_is_not() {
+        let under = "## @index.html\n```html\n<title>X</title>\n```";
+        assert!(matches!(&parse_text_actions(under, |_| false)[..], [TextAction::Code(edit)] if edit.path == "index.html"));
+        let fenced = "```\nsrc/a.rs\n```\n```rust\nfn a() {}\n```";
+        assert!(matches!(&parse_text_actions(fenced, |_| false)[..], [TextAction::Code(edit)] if edit.path == "src/a.rs"));
+        assert_eq!(strip_actions(fenced), "");
+        assert!(parse_text_actions("Run this:\n```bash\nnpm test\n```", |_| false).is_empty());
     }
 
     /// The reply that failed in the app: the path in a fenced block of its own, spelled with `@`.
@@ -500,8 +560,8 @@ mod tests {
         let agent = protocol_prompt(AgentMode::Agent, &tools);
         assert!(agent.contains("- read_file(path, max_bytes?): Read a file."));
         assert!(!agent.contains("- edit_file("));
-        assert!(agent.contains("SEARCH/REPLACE"));
+        assert!(agent.contains("existing code"));
         let ask = protocol_prompt(AgentMode::Ask, &tools);
-        assert!(ask.contains("read_file") && !ask.contains("SEARCH/REPLACE"));
+        assert!(ask.contains("read_file") && !ask.contains("existing code"));
     }
 }

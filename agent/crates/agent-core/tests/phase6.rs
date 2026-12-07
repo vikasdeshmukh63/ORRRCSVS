@@ -185,8 +185,8 @@ async fn ask_mode_in_text_mode_lists_only_read_tools_and_no_edit_protocol() {
     let (provider, requests) = Scripted::without_tools(vec![Reply::Text("fine".into())]);
     run(provider, config, Some("sys"), "explain").await;
     let system = requests.lock().unwrap()[0].messages[0].plain_text();
-    assert!(system.contains("- read_file(") && system.contains("- find_files(") && system.contains("- git("), "{system}");
-    assert!(!system.contains("SEARCH/REPLACE") && !system.contains("- delete_file(") && !system.contains("- run_terminal("), "{system}");
+    assert!(system.contains("- read_file(") && system.contains("- file_search(") && system.contains("- git("), "{system}");
+    assert!(!system.contains("existing code") && !system.contains("- delete_file(") && !system.contains("- run_terminal_cmd("), "{system}");
 }
 
 #[tokio::test]
@@ -280,8 +280,8 @@ more context", agent_core::mode_guide(AgentMode::Agent));
     assert!(assembled.contains("`edit_file`"), "the normal guide names the tool");
     run(provider, LoopConfig::new(&dir), Some(&assembled), "x").await;
     let system = requests.lock().unwrap()[0].messages[0].plain_text();
-    assert!(!system.contains("make it, do not just describe it"), "{system}");
-    assert!(system.contains("SEARCH/REPLACE"));
+    assert!(!system.contains("<making_code_changes>"), "{system}");
+    assert!(system.contains("existing code"));
 }
 
 #[tokio::test]
