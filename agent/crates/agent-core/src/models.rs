@@ -22,7 +22,13 @@ pub async fn list_provider_models(kind: ProviderKind, base_url: &str, api_key: O
 
     match kind {
         ProviderKind::Anthropic => list_anthropic_models(base, api_key).await,
-        ProviderKind::OpenAi | ProviderKind::OpenCode | ProviderKind::Ollama | ProviderKind::Custom => list_openai_compatible_models(base, api_key).await,
+        ProviderKind::OpenAi
+        | ProviderKind::Gemini
+        | ProviderKind::OpenRouter
+        | ProviderKind::OpenCode
+        | ProviderKind::Ollama
+        | ProviderKind::Vllm
+        | ProviderKind::Custom => list_openai_compatible_models(base, api_key).await,
     }
 }
 

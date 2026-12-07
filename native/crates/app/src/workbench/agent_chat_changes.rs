@@ -220,6 +220,7 @@ impl Workbench {
         let (title, note) = match pending.request.tool.as_str() {
             "web_fetch" => ("Fetch this page?", "Orca downloads it and reads the text."),
             "web_search" => ("Search the web?", "Orca sends this search to DuckDuckGo and reads the results."),
+            "git_write" => ("Run this Git operation?", "Orca runs this local Git command in the workspace (never force-pushes)."),
             _ => ("Run this command?", "It runs in the workspace folder."),
         };
         Some(
@@ -272,15 +273,34 @@ impl Workbench {
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(pause) = &self.agent_chat.pause {
+            pause.resume();
+        }
         if let Some(cancel) = &self.agent_chat.cancel {
             let _ = cancel.send(true);
             self.agent_chat.status = "Stopping…".into();
+            self.agent_chat.run_state = agent_core::AgentRunState::Cancelled;
         }
         // A pending question would hold the loop; answering it lets the run end.
         if let Some(pending) = self.agent_chat.pending_approval.take() {
             pending.resolve(Decision::Deny);
         }
         cx.notify();
+    }
+
+    pub(super) fn agent_toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(pause) = &self.agent_chat.pause {
+            if pause.is_paused() {
+                pause.resume();
+                self.agent_chat.run_state = agent_core::AgentRunState::Thinking;
+                self.agent_chat.status = "Resuming…".into();
+            } else {
+                pause.pause();
+                self.agent_chat.run_state = agent_core::AgentRunState::Paused;
+                self.agent_chat.status = "Paused".into();
+            }
+            cx.notify();
+        }
     }
 
     /// Refresh the cached change list from the tracker (call after anything that changes it).

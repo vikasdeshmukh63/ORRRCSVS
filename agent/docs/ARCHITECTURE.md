@@ -22,11 +22,11 @@ cd agent && cargo test -p agent-core
 
 Do **not** add `agent-core` to the root `native/` workspace yet; that stays a deliberate later hook.
 
-### Loop shape
+### Loop shape & Centralized Runtime (Phase 3)
 
-`AgentLoop::run` takes messages + a cancel `watch` + a `broadcast` of `AgentEvent`, then: provider stream → assistant message → tool_calls → execute under `ToolContext` (workspace root, mode, terminal approval, path policy, `ChangeTracker`, event sender) → append tool results → repeat until no tools, cancel, or step budget.
+`AgentLoop::run` executes under an `ExecutionId` and transitions through the 11-state `AgentRunState` machine (`Idle`, `Thinking`, `Planning`, `Executing`, `WaitingForApproval`, `RunningTools`, `Reviewing`, `Completed`, `Failed`, `Cancelled`, `Paused`), emitting `AgentEvent::StateChanged` and `AgentEvent::Metrics` (`UsageMetrics` with prompt/completion tokens, tool calls, retries, duration, and USD cost estimate) while appending structured `TraceRecord` rows to `.orca/traces/<execution-id>.jsonl` (`TraceStore`). `PauseController` cooperatively pauses and resumes foreground or background runs at step and tool boundaries, and every `Tool` runs inside `tokio::time::timeout(tool.timeout(), ...)`. Before finishing a write-capable turn with modified files, `AgentLoop` enters `AgentRunState::Reviewing` and runs `verify_workspace_changes` against live `IdeHostBridge` `ERROR` diagnostics, unresolved conflict markers, and JSON syntax, feeding issues back to the model to self-heal before marking `Completed`.
 
-Only the tools a mode allows are offered to the model (`ToolRegistry::definitions_for`), so Ask and Plan never see a write tool. `run_terminal` goes through the `Approver` in `LoopConfig` before it runs (`ChannelApprover` hands the question to the chat panel; `AutoApprove` is for tests).
+Only the tools a mode allows are offered to the model (`ToolRegistry::definitions_for`), so Ask and Plan never see a write tool. `run_terminal_cmd`, `web_search`, `web_fetch`, and `git_write` go through the `Approver` in `LoopConfig` before running (`ChannelApprover` hands the question to the chat panel or Command Center; `AutoApprove` is for tests).
 
 Events beyond tokens and tool results: `FileChanged` (one tool call's diff and counts), `ApprovalRequested`, `Notice` (for example, the model can not call tools).
 
@@ -58,7 +58,7 @@ Write paths are resolved without touching the disk and must stay inside the work
 
 ### Providers
 
-`Provider::complete` returns a stream of `ProviderStream::{Delta, Finished}`. `MockProvider` scripts `CALL <tool> <json>` for offline tests / explicit Offline mock. `OpenAiCompatibleProvider` posts to `{base}/chat/completions` (OpenAI, OpenCode, Ollama `/v1`, custom). `AnthropicProvider` posts to Anthropic Messages API. `AgentSettings::build_provider` selects from `ProviderKind`. API keys are never written by this crate: the Workbench secret store (OS keychain / Credential Manager) or env (`AgentSettings::api_key_env`, default `ORR_AGENT_API_KEY`).
+`Provider::complete` returns a true incremental stream of `ProviderStream::{Delta, Finished, ToolsUnsupported}`. `OpenAiCompatibleProvider` (`OpenAI`, `Gemini`, `OpenRouter`, `Ollama`, `vLLM`, `OpenCode`, `Custom`) and `AnthropicProvider` send `"stream": true` and decode chunked `text/event-stream` responses via `SseDecoder` + `OpenAiStreamAssembler` / `AnthropicStreamAssembler` (reassembling fragmented tool-call JSON across arbitrary TCP chunk boundaries, with automatic buffered JSON fallback if an upstream proxy omits SSE), backed by exponential-backoff retries on transient `429`/`502`/`503`/`504` responses and optional `FallbackProvider` failover. API keys are never written by this crate: the Workbench secret store (OS keychain / Credential Manager) or env (`AgentSettings::api_key_env`, default `ORR_AGENT_API_KEY`).
 
 ### Context, settings, sessions
 

@@ -1054,6 +1054,27 @@ impl Workbench {
             .find(|b| b.id == sid)
             .and_then(|b| b.pending_approval.as_ref().map(|p| (p.request.tool.clone(), p.request.summary.clone())));
 
+        let (run_state_label, exec_id_str, cost_str, is_paused) = if sid == self.agent_chat.session_id {
+            let cost = if self.agent_chat.metrics.estimated_cost_usd > 0.0 {
+                format!(" · ~${:.4}", self.agent_chat.metrics.estimated_cost_usd)
+            } else {
+                String::new()
+            };
+            let eid = self.agent_chat.execution_id.map(|e| format!(" · Exec: {e}")).unwrap_or_default();
+            let paused = self.agent_chat.pause.as_ref().is_some_and(|p| p.is_paused());
+            (self.agent_chat.run_state.label(), eid, cost, paused)
+        } else if let Some(bg) = self.agent_chat.background_tasks.iter().find(|b| b.id == sid) {
+            let cost = if bg.metrics.estimated_cost_usd > 0.0 {
+                format!(" · ~${:.4}", bg.metrics.estimated_cost_usd)
+            } else {
+                String::new()
+            };
+            let paused = bg.pause.as_ref().is_some_and(|p| p.is_paused());
+            (bg.run_state.label(), format!(" · Exec: {}", bg.execution_id), cost, paused)
+        } else {
+            (status.label(), String::new(), String::new(), false)
+        };
+
         let mut header_actions = div().flex().items_center().gap(px(6.));
         header_actions = header_actions.child(
             div()
@@ -1077,36 +1098,75 @@ impl Workbench {
                 ),
         );
         if status.is_active() {
-            header_actions = header_actions.child(
-                div()
-                    .id("cc-stop-task")
-                    .px(px(9.))
-                    .py(px(4.))
-                    .rounded(px(5.))
-                    .bg(self.color("errorForeground"))
-                    .text_size(px(11.5))
-                    .text_color(gpui::rgb(0xffffff))
-                    .cursor_pointer()
-                    .child("Stop")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if sid == workbench.agent_chat.session_id {
-                                workbench.agent_stop(cx);
-                            } else if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|b| b.id == sid) {
-                                if let Some(cancel) = &bg.cancel {
-                                    let _ = cancel.send(true);
+            header_actions = header_actions
+                .child(
+                    div()
+                        .id("cc-pause-task")
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(Rgba { a: 0.55, ..border })
+                        .text_size(px(11.5))
+                        .text_color(fg)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(self.color("list.hoverBackground")))
+                        .child(if is_paused { "Resume" } else { "Pause" })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if sid == workbench.agent_chat.session_id {
+                                    workbench.agent_toggle_pause(cx);
+                                } else if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|b| b.id == sid) {
+                                    if let Some(pause) = &bg.pause {
+                                        if pause.is_paused() {
+                                            pause.resume();
+                                            bg.run_state = agent_core::AgentRunState::Thinking;
+                                        } else {
+                                            pause.pause();
+                                            bg.run_state = agent_core::AgentRunState::Paused;
+                                        }
+                                        cx.notify();
+                                    }
                                 }
-                                if let Some(p) = bg.pending_approval.take() {
-                                    p.resolve(Decision::Deny);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("cc-stop-task")
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(5.))
+                        .bg(self.color("errorForeground"))
+                        .text_size(px(11.5))
+                        .text_color(gpui::rgb(0xffffff))
+                        .cursor_pointer()
+                        .child("Stop")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if sid == workbench.agent_chat.session_id {
+                                    workbench.agent_stop(cx);
+                                } else if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|b| b.id == sid) {
+                                    if let Some(pause) = &bg.pause {
+                                        pause.resume();
+                                    }
+                                    if let Some(cancel) = &bg.cancel {
+                                        let _ = cancel.send(true);
+                                    }
+                                    if let Some(p) = bg.pending_approval.take() {
+                                        p.resolve(Decision::Deny);
+                                    }
+                                    bg.status = SessionStatus::Cancelled;
+                                    bg.run_state = agent_core::AgentRunState::Cancelled;
+                                    cx.notify();
                                 }
-                                bg.status = SessionStatus::Cancelled;
-                                cx.notify();
-                            }
-                        }),
-                    ),
-            );
+                            }),
+                        ),
+                );
         }
 
         let inspector_header = div()
@@ -1131,7 +1191,9 @@ impl Workbench {
                         div()
                             .text_size(px(11.))
                             .text_color(muted)
-                            .child(format!("ID: {sid} · Mode: {mode_str} · Model: {model_str} · Status: {} · ~{tokens} tokens", status.label())),
+                            .child(format!(
+                                "Session: {sid}{exec_id_str} · Mode: {mode_str} · Model: {model_str} · State: {run_state_label} · ~{tokens} tokens{cost_str}"
+                            )),
                     ),
             )
             .child(header_actions);

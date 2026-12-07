@@ -42,8 +42,9 @@ pub fn default_context_window(provider: ProviderKind, model: &str) -> usize {
     let model = model.to_ascii_lowercase();
     match provider {
         ProviderKind::Anthropic => 200_000,
+        ProviderKind::Gemini => 1_000_000,
         // What Ollama 0.32 loads qwen2.5-coder with (`/api/ps` reports `context_length`); a model file or the server can set another.
-        ProviderKind::Ollama => 32_768,
+        ProviderKind::Ollama | ProviderKind::Vllm => 32_768,
         _ if model.contains("claude") => 200_000,
         _ if model.contains("gemini") => 1_000_000,
         _ => 128_000,

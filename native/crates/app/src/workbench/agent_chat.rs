@@ -9,10 +9,11 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use agent_core::{
-    AgentEvent, AgentLoop, AgentMode, AgentPreset, ChangeKind, ChangeSummary, ChangeTracker, ContextAssembler,
-    LoopConfig, Message, PendingApproval, Role, Session, SessionId, SessionStatus, SessionSummary, ThreadStore,
-    TimelineEntry, TimelineKind, ToolRegistry, TurnHints, approval_channel, builtin_presets, load_presets,
-    now_unix_ms,
+    AgentEvent, AgentLoop, AgentMode, AgentPreset, AgentRunState, ChangeKind, ChangeSummary, ChangeTracker,
+    ContextAssembler, DiagnosticSeverity, ExecutionId, HostDiagnostic, LoopConfig, Message, PauseController,
+    PendingApproval, Role, Session, SessionId, SessionStatus, SessionSummary, SnapshotHostBridge, ThreadStore,
+    TimelineEntry, TimelineKind, ToolRegistry, TurnHints, UsageMetrics, approval_channel, builtin_presets,
+    load_presets, now_unix_ms,
 };
 use base64::Engine;
 use config::configuration::Overrides;
@@ -42,6 +43,7 @@ use crate::command_palette::MenuItem as PaletteItem;
 use crate::commands::Outcome;
 use crate::file_dialog::{FileDialog, show_open_dialog};
 use crate::input_box::InputBox;
+use crate::markers::{ERROR, INFO, ReadOptions as MarkerReadOptions, WARNING};
 use crate::notifications::{Notification, Severity};
 
 /// Max rows shown in the @-mention popup.
@@ -133,14 +135,18 @@ pub(crate) struct ImageAttachment {
 
 pub(crate) struct BackgroundTaskState {
     pub id: SessionId,
+    pub execution_id: ExecutionId,
     pub title: SharedString,
     pub mode: AgentMode,
     pub model: SharedString,
     pub status: SessionStatus,
+    pub run_state: AgentRunState,
+    pub metrics: UsageMetrics,
     pub timeline: Vec<TimelineEntry>,
     pub changed_files: Vec<ChangeSummary>,
     pub total_tokens: usize,
     pub cancel: Option<watch::Sender<bool>>,
+    pub pause: Option<PauseController>,
     pub pending_approval: Option<PendingApproval>,
 }
 
@@ -182,6 +188,16 @@ pub(crate) struct AgentChat {
     pub pending_approval: Option<PendingApproval>,
     /// Stops the running turn.
     pub cancel: Option<watch::Sender<bool>>,
+    /// Cooperative pause/resume controller for the active foreground turn.
+    pub pause: Option<PauseController>,
+    /// Current centralized runtime state of the foreground agent.
+    pub run_state: AgentRunState,
+    /// Current execution UUID for trace inspection.
+    pub execution_id: Option<ExecutionId>,
+    /// Cumulative token, latency, retry & cost telemetry for the foreground turn.
+    pub metrics: UsageMetrics,
+    /// Thread-safe snapshot bridge feeding live IDE diagnostics to `read_diagnostics` & Verification Gate.
+    pub host_bridge: Arc<SnapshotHostBridge>,
     /// The code block whose Copy button was just pressed ("Copied" for a moment).
     pub copied: Option<SharedString>,
     /// The model can not call tools, so its actions are blocks in its reply; the cards show them, so the text hides them.
@@ -232,6 +248,11 @@ impl AgentChat {
             change_list: Vec::new(),
             pending_approval: None,
             cancel: None,
+            pause: None,
+            run_state: AgentRunState::Idle,
+            execution_id: None,
+            metrics: UsageMetrics::default(),
+            host_bridge: Arc::new(SnapshotHostBridge::new()),
             copied: None,
             text_mode: false,
             usage: None,
@@ -327,6 +348,12 @@ pub(super) enum UiUpdate {
     Notice(String),
     Todos(Vec<agent_core::TodoItem>),
     Usage(agent_core::ContextUsage),
+    StateChanged {
+        execution_id: ExecutionId,
+        state: AgentRunState,
+        detail: Option<String>,
+    },
+    Metrics(UsageMetrics),
     Approval(PendingApproval),
     Timeline(Vec<TimelineEntry>),
     Done {
@@ -350,14 +377,15 @@ fn is_edit_tool(name: &str) -> bool {
 
 pub(super) fn summarize_tool_args(name: &str, args: &Value) -> String {
     let pick = match name {
-        "read_file" | "edit_file" | "search_replace" | "reapply" | "write_file" | "delete_file" => {
-            args.get("target_file").or_else(|| args.get("path")).and_then(Value::as_str)
+        "read_file" | "edit_file" | "search_replace" | "reapply" | "write_file" | "delete_file" | "read_diagnostics" | "analyze_imports" => {
+            args.get("target_file").or_else(|| args.get("path")).or_else(|| args.get("file")).and_then(Value::as_str)
         }
+        "find_symbol" | "find_references" => args.get("symbol").and_then(Value::as_str),
         "list_dir" => args.get("relative_workspace_path").or_else(|| args.get("path")).and_then(Value::as_str),
         "grep_search" | "codebase_search" | "file_search" | "search" | "find_files" | "graphify_query" => {
             args.get("query").or_else(|| args.get("pattern")).and_then(Value::as_str)
         }
-        "run_terminal_cmd" | "run_terminal" | "git" => args.get("command").or_else(|| args.get("args")).and_then(Value::as_str),
+        "run_terminal_cmd" | "run_terminal" | "git" | "git_write" => args.get("command").or_else(|| args.get("args")).and_then(Value::as_str),
         "web_search" => args.get("search_term").or_else(|| args.get("query")).and_then(Value::as_str),
         "web_fetch" => args.get("url").and_then(Value::as_str),
         _ => None,
@@ -1144,22 +1172,46 @@ impl Workbench {
         self.agent_chat.streaming.clear();
         self.agent_chat.text_mode = false;
         self.agent_chat.status = "Thinking…".into();
+        self.agent_chat.run_state = AgentRunState::Thinking;
         self.agent_chat.stick_to_bottom = true;
+        self.sync_agent_host_bridge();
         self.scroll_agent_chat_to_bottom();
         cx.notify();
 
         let mode = self.agent_chat.mode.to_core();
         hints.mode = Some(mode);
         let session_id = self.agent_chat.session_id;
+        let exec_id = ExecutionId::new();
+        self.agent_chat.execution_id = Some(exec_id);
         let root = root.to_path_buf();
         let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded::<UiUpdate>();
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (pause_ctrl, pause_rx) = PauseController::new();
         self.agent_chat.cancel = Some(cancel_tx);
+        self.agent_chat.pause = Some(pause_ctrl);
         let changes = self.agent_chat.changes.clone();
+        let host_bridge = self.agent_chat.host_bridge.clone();
 
         thread::Builder::new()
             .name("orca-agent-loop".into())
-            .spawn(move || run_agent_thread(root, user_home, session_id, false, mode, send_prompt, image_urls, hints, changes, cancel_rx, ui_tx))
+            .spawn(move || {
+                run_agent_thread(
+                    root,
+                    user_home,
+                    session_id,
+                    exec_id,
+                    false,
+                    mode,
+                    send_prompt,
+                    image_urls,
+                    hints,
+                    changes,
+                    host_bridge,
+                    cancel_rx,
+                    pause_rx,
+                    ui_tx,
+                )
+            })
             .expect("spawn agent thread");
 
         cx.spawn_in(window, async move |workbench, cx| {
@@ -1174,6 +1226,7 @@ impl Workbench {
                         }
                         UiUpdate::ToolStarted { name, arguments, .. } => {
                             workbench.flush_streaming_assistant();
+                            workbench.sync_agent_host_bridge();
                             let summary = summarize_tool_args(&name, &arguments);
                             workbench.agent_chat.status = if summary.is_empty() {
                                 format!("Running {name}…").into()
@@ -1220,6 +1273,21 @@ impl Workbench {
                         }
                         UiUpdate::Usage(usage) => {
                             workbench.agent_chat.usage = Some(usage);
+                        }
+                        UiUpdate::StateChanged { execution_id, state, detail } => {
+                            workbench.agent_chat.execution_id = Some(execution_id);
+                            workbench.agent_chat.run_state = state;
+                            if let Some(d) = detail.filter(|s| !s.is_empty()) {
+                                workbench.agent_chat.status = format!("{} · {d}", state.label()).into();
+                            } else if state.is_active() {
+                                workbench.agent_chat.status = state.label().into();
+                            }
+                            if state == AgentRunState::Reviewing {
+                                workbench.sync_agent_host_bridge();
+                            }
+                        }
+                        UiUpdate::Metrics(metrics) => {
+                            workbench.agent_chat.metrics = metrics;
                         }
                         UiUpdate::Todos(items) => {
                             workbench.flush_streaming_assistant();
@@ -1331,27 +1399,35 @@ impl Workbench {
         };
 
         let session_id = SessionId::new();
+        let exec_id = ExecutionId::new();
         let title: String = prompt.lines().next().unwrap_or("Background Task").trim().chars().take(68).collect();
         let mut send_prompt = prompt;
         let mut hints = self.collect_turn_hints(&mut send_prompt, false);
         hints.mode = Some(mode);
+        self.sync_agent_host_bridge();
 
         let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded::<UiUpdate>();
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (pause_ctrl, pause_rx) = PauseController::new();
         let bg_changes = ChangeTracker::new();
+        let host_bridge = self.agent_chat.host_bridge.clone();
 
         self.agent_chat.background_tasks.insert(
             0,
             BackgroundTaskState {
                 id: session_id,
+                execution_id: exec_id,
                 title: title.clone().into(),
                 mode,
                 model: settings.model.clone().into(),
                 status: SessionStatus::Running,
+                run_state: AgentRunState::Thinking,
+                metrics: UsageMetrics::default(),
                 timeline: Vec::new(),
                 changed_files: Vec::new(),
                 total_tokens: 0,
                 cancel: Some(cancel_tx),
+                pause: Some(pause_ctrl),
                 pending_approval: None,
             },
         );
@@ -1368,13 +1444,16 @@ impl Workbench {
                     root_bg,
                     user_home,
                     session_id,
+                    exec_id,
                     true,
                     mode,
                     send_prompt,
                     Vec::new(),
                     hints,
                     changes_for_thread,
+                    host_bridge,
                     cancel_rx,
+                    pause_rx,
                     ui_tx,
                 )
             })
@@ -1395,6 +1474,20 @@ impl Workbench {
                                 bg.total_tokens = usage.used();
                             }
                         }
+                        UiUpdate::StateChanged { state, .. } => {
+                            if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|t| t.id == session_id) {
+                                bg.run_state = state;
+                            }
+                            if state == AgentRunState::Reviewing {
+                                workbench.sync_agent_host_bridge();
+                            }
+                        }
+                        UiUpdate::Metrics(metrics) => {
+                            if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|t| t.id == session_id) {
+                                bg.total_tokens = metrics.total_tokens;
+                                bg.metrics = metrics;
+                            }
+                        }
                         UiUpdate::FileChanged { .. } => {
                             if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|t| t.id == session_id) {
                                 bg.changed_files = bg_changes.list();
@@ -1409,14 +1502,21 @@ impl Workbench {
                         UiUpdate::Done { summaries, session } => {
                             if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|t| t.id == session_id) {
                                 bg.cancel = None;
+                                bg.pause = None;
                                 bg.pending_approval = None;
                                 bg.changed_files = bg_changes.list();
                                 if let Some(ref s) = session {
                                     bg.status = s.status;
+                                    bg.run_state = if s.status == SessionStatus::Cancelled {
+                                        AgentRunState::Cancelled
+                                    } else {
+                                        AgentRunState::Completed
+                                    };
                                     bg.timeline = s.timeline.clone();
                                     bg.total_tokens = s.total_tokens;
                                 } else {
                                     bg.status = SessionStatus::Completed;
+                                    bg.run_state = AgentRunState::Completed;
                                 }
                             }
                             if let Some(sess) = session {
@@ -1430,8 +1530,10 @@ impl Workbench {
                         UiUpdate::Error { message, summaries, session } => {
                             if let Some(bg) = workbench.agent_chat.background_tasks.iter_mut().find(|t| t.id == session_id) {
                                 bg.cancel = None;
+                                bg.pause = None;
                                 bg.pending_approval = None;
                                 bg.status = SessionStatus::Failed;
+                                bg.run_state = AgentRunState::Failed;
                                 if let Some(ref s) = session {
                                     bg.timeline = s.timeline.clone();
                                 }
@@ -1453,9 +1555,57 @@ impl Workbench {
         .detach();
     }
 
+    /// Snapshots live IDE diagnostics from `MarkerService` into the thread-safe `SnapshotHostBridge`
+    /// so `read_diagnostics` and the Post-Edit Verification Gate inspect real LSP markers off the UI thread.
+    pub(super) fn sync_agent_host_bridge(&self) {
+        let root = self.workspace().and_then(|w| w.folders.first().map(|f| f.path.clone()));
+        let markers = self.diagnostics.service.read(MarkerReadOptions {
+            take: Some(128),
+            ..MarkerReadOptions::default()
+        });
+        let mut out = Vec::with_capacity(markers.len());
+        for m in markers {
+            let severity = match m.severity {
+                s if s == ERROR => DiagnosticSeverity::Error,
+                s if s == WARNING => DiagnosticSeverity::Warning,
+                s if s == INFO => DiagnosticSeverity::Info,
+                _ => DiagnosticSeverity::Hint,
+            };
+            let raw_path = self
+                .diagnostics
+                .uris
+                .get(&m.resource)
+                .and_then(|u| u["path"].as_str())
+                .map(PathBuf::from);
+            let file = match (&root, raw_path) {
+                (Some(r), Some(p)) => p
+                    .strip_prefix(r)
+                    .unwrap_or(&p)
+                    .display()
+                    .to_string()
+                    .replace('\\', "/"),
+                (_, Some(p)) => p.display().to_string().replace('\\', "/"),
+                _ => m.resource.clone(),
+            };
+            out.push(HostDiagnostic {
+                file,
+                line: m.start_line.max(1) as usize,
+                column: m.start_column.max(1) as usize,
+                severity,
+                message: m.message.clone(),
+                source: m.source.clone(),
+            });
+        }
+        self.agent_chat.host_bridge.set_diagnostics(out);
+    }
+
     fn finish_agent_turn(&mut self) {
         AGENT_RUNNING.store(false, Ordering::SeqCst);
         self.agent_chat.cancel = None;
+        self.agent_chat.pause = None;
+        if self.agent_chat.run_state.is_active() {
+            self.agent_chat.run_state = AgentRunState::Completed;
+        }
         if let Some(pending) = self.agent_chat.pending_approval.take() {
             pending.resolve(agent_core::Decision::Deny);
         }
@@ -1594,7 +1744,39 @@ impl Workbench {
 
     fn render_agent_session_bar(&self, fg: gpui::Rgba, muted: gpui::Rgba, border: gpui::Rgba, cx: &mut Context<Self>) -> gpui::AnyElement {
         let bg_running = self.agent_chat.background_tasks.iter().filter(|t| t.status.is_active()).count();
-        let mut right = div().flex().items_center().gap(px(2.));
+        let mut right = div().flex().items_center().gap(px(4.));
+        if self.agent_chat.run_state != AgentRunState::Idle {
+            right = right.child(
+                div()
+                    .px(px(6.))
+                    .py(px(1.5))
+                    .rounded(px(99.))
+                    .border_1()
+                    .border_color(gpui::Rgba { a: 0.45, ..border })
+                    .text_size(px(10.))
+                    .text_color(muted)
+                    .child(self.agent_chat.run_state.label()),
+            );
+        }
+        if self.agent_chat.metrics.estimated_cost_usd > 0.0 {
+            right = right.child(
+                div()
+                    .id("agent-cost-pill")
+                    .px(px(5.))
+                    .py(px(1.5))
+                    .rounded(px(4.))
+                    .text_size(px(10.))
+                    .text_color(muted)
+                    .tooltip(self.title_tooltip(format!(
+                        "Prompt: {} tok · Completion: {} tok · Tools: {} · Retries: {}",
+                        self.agent_chat.metrics.prompt_tokens,
+                        self.agent_chat.metrics.completion_tokens,
+                        self.agent_chat.metrics.tool_calls,
+                        self.agent_chat.metrics.retries
+                    )))
+                    .child(format!("~${:.4}", self.agent_chat.metrics.estimated_cost_usd)),
+            );
+        }
         if bg_running > 0 {
             right = right.child(
                 div()
@@ -1917,25 +2099,53 @@ impl Workbench {
             );
 
         let can_send = !self.agent_chat.input.value.trim().is_empty() || !self.agent_chat.attachments.is_empty();
+        let is_paused = self.agent_chat.pause.as_ref().is_some_and(PauseController::is_paused);
         let send = if running {
             div()
-                .id("agent-stop")
+                .id("agent-run-controls")
                 .flex_none()
-                .size(px(26.))
-                .rounded_full()
-                .bg(error_fg)
                 .flex()
                 .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .tooltip(self.title_tooltip("Stop (Esc)".to_owned()))
-                .child(self.icon("debug-stop", 26., 14., gpui::rgb(0xffffff)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        workbench.agent_stop(cx);
-                    }),
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id("agent-pause")
+                        .size(px(26.))
+                        .rounded_full()
+                        .bg(self.color("toolbar.hoverBackground"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip(self.title_tooltip(if is_paused { "Resume Agent".to_owned() } else { "Pause Agent".to_owned() }))
+                        .child(self.icon(if is_paused { "debug-continue" } else { "debug-pause" }, 26., 13., fg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                workbench.agent_toggle_pause(cx);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("agent-stop")
+                        .size(px(26.))
+                        .rounded_full()
+                        .bg(error_fg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip(self.title_tooltip("Stop (Esc)".to_owned()))
+                        .child(self.icon("debug-stop", 26., 14., gpui::rgb(0xffffff)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                workbench.agent_stop(cx);
+                            }),
+                        ),
                 )
         } else {
             div()
@@ -2571,13 +2781,16 @@ fn run_agent_thread(
     root: PathBuf,
     user_home: PathBuf,
     session_id: SessionId,
+    execution_id: ExecutionId,
     background: bool,
     mode: AgentMode,
     prompt: String,
     image_urls: Vec<String>,
     hints: TurnHints,
     changes: ChangeTracker,
+    host_bridge: Arc<SnapshotHostBridge>,
     cancel_rx: watch::Receiver<bool>,
+    pause_rx: watch::Receiver<bool>,
     ui_tx: futures::channel::mpsc::UnboundedSender<UiUpdate>,
 ) {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).thread_name("orca-agent-rt").build() {
@@ -2618,12 +2831,17 @@ fn run_agent_thread(
         session.status = SessionStatus::Running;
 
         let mut config = LoopConfig::new(&root);
+        config.execution_id = execution_id;
         config.mode = mode;
         config.model = settings.model.clone();
         config.max_steps = settings.max_steps;
         config.context_window = settings.effective_context_window();
         config.path_policy = settings.path_policy.clone();
         config.changes = changes.clone();
+        config.pause = Some(pause_rx);
+        config.host_bridge = Some(host_bridge);
+        config.verify_edits = true;
+        config.record_traces = true;
         let (approver, mut approvals) = approval_channel();
         config.approver = Some(Arc::new(approver));
         {
@@ -2751,6 +2969,12 @@ fn run_agent_thread(
                         }
                         AgentEvent::ContextUsage { usage } => {
                             let _ = ui_tx.unbounded_send(UiUpdate::Usage(usage));
+                        }
+                        AgentEvent::StateChanged { execution_id, state, detail } => {
+                            let _ = ui_tx.unbounded_send(UiUpdate::StateChanged { execution_id, state, detail });
+                        }
+                        AgentEvent::Metrics { metrics } => {
+                            let _ = ui_tx.unbounded_send(UiUpdate::Metrics(metrics));
                         }
                         AgentEvent::ApprovalRequested { id, name, summary } => {
                             let mut tl = timeline_for_forward.lock().await;

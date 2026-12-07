@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AgentError, AgentResult};
 use crate::mode::AgentMode;
 use crate::policy::{PathPolicy, ProtectedAction};
-use crate::provider::{AnthropicProvider, MockProvider, OpenAiCompatibleProvider, Provider};
+use crate::provider::{AnthropicProvider, FallbackProvider, MockProvider, OpenAiCompatibleProvider, Provider};
 
 /// Built-in provider catalog (Orca as HTTP wrapper — no CLI spawn).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -17,8 +17,11 @@ pub enum ProviderKind {
     #[default]
     OpenAi,
     Anthropic,
+    Gemini,
+    OpenRouter,
     OpenCode,
     Ollama,
+    Vllm,
     Custom,
 }
 
@@ -27,8 +30,11 @@ impl ProviderKind {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenRouter => "openrouter",
             Self::OpenCode => "opencode",
             Self::Ollama => "ollama",
+            Self::Vllm => "vllm",
             Self::Custom => "custom",
         }
     }
@@ -37,22 +43,37 @@ impl ProviderKind {
         match self {
             Self::OpenAi => "OpenAI",
             Self::Anthropic => "Anthropic (Claude)",
+            Self::Gemini => "Google Gemini",
+            Self::OpenRouter => "OpenRouter",
             Self::OpenCode => "OpenCode",
-            Self::Ollama => "Ollama",
+            Self::Ollama => "Ollama (Local)",
+            Self::Vllm => "vLLM / LM Studio (Local)",
             Self::Custom => "Custom (OpenAI-compatible)",
         }
     }
 
     pub fn all() -> &'static [ProviderKind] {
-        &[Self::OpenAi, Self::Anthropic, Self::OpenCode, Self::Ollama, Self::Custom]
+        &[
+            Self::OpenAi,
+            Self::Anthropic,
+            Self::Gemini,
+            Self::OpenRouter,
+            Self::Ollama,
+            Self::Vllm,
+            Self::OpenCode,
+            Self::Custom,
+        ]
     }
 
     pub fn parse(id: &str) -> Option<Self> {
         match id.trim().to_ascii_lowercase().as_str() {
             "openai" => Some(Self::OpenAi),
             "anthropic" | "claude" => Some(Self::Anthropic),
+            "gemini" | "google" => Some(Self::Gemini),
+            "openrouter" => Some(Self::OpenRouter),
             "opencode" => Some(Self::OpenCode),
             "ollama" => Some(Self::Ollama),
+            "vllm" | "lmstudio" => Some(Self::Vllm),
             "custom" => Some(Self::Custom),
             _ => None,
         }
@@ -62,8 +83,11 @@ impl ProviderKind {
         match self {
             Self::OpenAi => "https://api.openai.com/v1",
             Self::Anthropic => "https://api.anthropic.com",
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
+            Self::OpenRouter => "https://openrouter.ai/api/v1",
             Self::OpenCode => "http://127.0.0.1:4096/v1",
             Self::Ollama => "http://127.0.0.1:11434/v1",
+            Self::Vllm => "http://127.0.0.1:8000/v1",
             Self::Custom => "https://api.openai.com/v1",
         }
     }
@@ -72,8 +96,11 @@ impl ProviderKind {
         match self {
             Self::OpenAi => "gpt-4o-mini",
             Self::Anthropic => "claude-sonnet-4-20250514",
+            Self::Gemini => "gemini-2.5-flash",
+            Self::OpenRouter => "anthropic/claude-sonnet-4",
             Self::OpenCode => "default",
             Self::Ollama => "llama3.2",
+            Self::Vllm => "Qwen/Qwen2.5-Coder-7B-Instruct",
             Self::Custom => "gpt-4o-mini",
         }
     }
@@ -83,18 +110,21 @@ impl ProviderKind {
         match self {
             Self::OpenAi => &["gpt-4o-mini", "gpt-4o", "o4-mini", "gpt-4.1-mini"],
             Self::Anthropic => &["claude-sonnet-4-20250514", "claude-opus-4-20250514", "claude-haiku-4-20250414"],
+            Self::Gemini => &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+            Self::OpenRouter => &["anthropic/claude-sonnet-4", "openai/gpt-4.1", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3-0324"],
             Self::OpenCode => &["default"],
             Self::Ollama => &["llama3.2", "llama3.1", "qwen2.5-coder", "codellama"],
+            Self::Vllm => &["Qwen/Qwen2.5-Coder-7B-Instruct", "Qwen/Qwen2.5-Coder-32B-Instruct", "deepseek-ai/DeepSeek-Coder-V2-Lite-Instruct"],
             Self::Custom => &["gpt-4o-mini"],
         }
     }
 
     pub fn needs_api_key(self) -> bool {
-        !matches!(self, Self::Ollama)
+        !matches!(self, Self::Ollama | Self::Vllm)
     }
 
     pub fn shows_base_url(self) -> bool {
-        matches!(self, Self::OpenCode | Self::Custom | Self::Ollama)
+        matches!(self, Self::OpenCode | Self::Custom | Self::Ollama | Self::Vllm)
     }
 }
 
@@ -118,6 +148,12 @@ pub struct AgentSettings {
     /// The model's context window in tokens, for the context usage gauge; 0 picks one from the provider and model.
     #[serde(default)]
     pub context_window: usize,
+    /// Optional fallback provider (e.g. local Ollama/vLLM when cloud is unreachable).
+    #[serde(default)]
+    pub fallback_provider: Option<ProviderKind>,
+    /// Optional model override when failing over to `fallback_provider`.
+    #[serde(default)]
+    pub fallback_model: Option<String>,
 }
 
 impl Default for AgentSettings {
@@ -137,6 +173,8 @@ impl Default for AgentSettings {
             tool_allowlist: None,
             use_mock: false,
             context_window: 0,
+            fallback_provider: None,
+            fallback_model: None,
         }
     }
 }
@@ -195,11 +233,29 @@ impl AgentSettings {
         if self.use_mock {
             return Arc::new(MockProvider { model: self.model.clone() });
         }
-        match self.provider {
-            ProviderKind::Anthropic => Arc::new(AnthropicProvider::new(self.api_base_url.clone(), self.model.clone(), api_key)),
-            ProviderKind::OpenAi | ProviderKind::OpenCode | ProviderKind::Ollama | ProviderKind::Custom => {
-                Arc::new(OpenAiCompatibleProvider::new(self.api_base_url.clone(), self.model.clone(), api_key))
-            }
+        let primary: Arc<dyn Provider> = Self::provider_for(self.provider, &self.api_base_url, &self.model, api_key);
+        if let Some(fb_kind) = self.fallback_provider.filter(|fb| *fb != self.provider) {
+            let fb_model = self
+                .fallback_model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| fb_kind.default_model().to_owned());
+            let fallback = Self::provider_for(fb_kind, fb_kind.default_base_url(), &fb_model, None);
+            return Arc::new(FallbackProvider::new(primary, fallback, Some(fb_model)));
+        }
+        primary
+    }
+
+    fn provider_for(kind: ProviderKind, base_url: &str, model: &str, api_key: Option<String>) -> Arc<dyn Provider> {
+        match kind {
+            ProviderKind::Anthropic => Arc::new(AnthropicProvider::new(base_url.to_owned(), model.to_owned(), api_key)),
+            ProviderKind::OpenAi
+            | ProviderKind::Gemini
+            | ProviderKind::OpenRouter
+            | ProviderKind::OpenCode
+            | ProviderKind::Ollama
+            | ProviderKind::Vllm
+            | ProviderKind::Custom => Arc::new(OpenAiCompatibleProvider::new(base_url.to_owned(), model.to_owned(), api_key)),
         }
     }
 }

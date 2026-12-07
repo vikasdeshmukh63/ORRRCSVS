@@ -99,6 +99,104 @@ impl Tool for GitTool {
     }
 }
 
+/// Approval-gated local git workflow tool (`add`, `commit`, `checkout`, `switch`, `branch`, `stash`, `restore`).
+/// Remote pushes and destructive flags (`--force`, `-f`, `reset --hard`, `clean`) are always refused.
+pub struct GitWriteTool;
+
+const WRITE_ALLOWED: &[&str] = &["add", "commit", "checkout", "switch", "branch", "stash", "restore"];
+const WRITE_DENIED_FLAGS: &[&str] = &[
+    "--force",
+    "-f",
+    "--hard",
+    "--exec-path",
+    "--git-dir",
+    "--work-tree",
+    "--upload-pack",
+    "-c",
+    "-C",
+];
+
+pub(super) fn check_write_args(arguments: &Value) -> Result<Vec<String>, ToolError> {
+    let args: Vec<String> = match arguments.get("args").or_else(|| arguments.get("command")) {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        Some(Value::String(line)) => line.split_whitespace().map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    let args: Vec<String> = if args.first().is_some_and(|first| first == "git") { args[1..].to_vec() } else { args };
+    let Some(subcommand) = args.first() else {
+        return Err(ToolError::Message("args is empty; try [\"stash\", \"list\"] or [\"checkout\", \"-b\", \"feat/x\"]".into()));
+    };
+    if !WRITE_ALLOWED.contains(&subcommand.as_str()) {
+        return Err(ToolError::Message(format!(
+            "git_write `{subcommand}` is not allowed; permitted subcommands: {}",
+            WRITE_ALLOWED.join(", ")
+        )));
+    }
+    for arg in &args[1..] {
+        let flag = arg.split('=').next().unwrap_or(arg);
+        if WRITE_DENIED_FLAGS.contains(&flag) {
+            return Err(ToolError::Message(format!("destructive or unsafe git flag `{arg}` is refused")));
+        }
+    }
+    Ok(args)
+}
+
+#[async_trait]
+impl Tool for GitWriteTool {
+    fn name(&self) -> &str {
+        "git_write"
+    }
+
+    fn description(&self) -> &str {
+        "Approval-gated local git operations: add, commit, checkout, switch, branch, stash, restore. Never pushes or force-resets. `args` is the list after `git`."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "args": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Arguments after `git`, e.g. [\"checkout\", \"-b\", \"feat/auth\"] or [\"commit\", \"-m\", \"feat: add auth\"]"
+                }
+            },
+            "required": ["args"]
+        })
+    }
+
+    async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
+        if !cx.terminal_approved {
+            return Err(ToolError::Message("git_write requires user approval".into()));
+        }
+        let args = check_write_args(&arguments)?;
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(&cx.workspace_root)
+            .arg("--no-pager")
+            .args(&args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+
+        let output = timeout(Duration::from_secs(25), command.output())
+            .await
+            .map_err(|_| ToolError::Message("git_write timed out after 25 s".into()))?
+            .map_err(|error| ToolError::Message(format!("could not run git: {error}")))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = format!("{stdout}{stderr}");
+        if output.status.success() {
+            Ok(ToolOutcome::ok(if combined.trim().is_empty() { "(ok)".into() } else { combined }))
+        } else {
+            Ok(ToolOutcome::err(format!("git exited with {}\n{combined}", output.status.code().unwrap_or(-1))))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +213,8 @@ mod tests {
         for args in [json!(["commit", "-m", "x"]), json!(["push"]), json!(["diff", "--output=out.txt"]), json!(["-c", "core.pager=sh", "log"]), json!(["branch", "new-branch"]), json!(["log", "-o", "x"]), json!([])] {
             assert!(check_args(&json!({ "args": args })).is_err(), "{args}");
         }
+        assert!(check_write_args(&json!({ "args": ["commit", "-m", "feat: test"] })).is_ok());
+        assert!(check_write_args(&json!({ "args": ["push", "origin", "main"] })).is_err());
+        assert!(check_write_args(&json!({ "args": ["checkout", "--force", "main"] })).is_err());
     }
 }

@@ -46,6 +46,10 @@ impl Tool for RunTerminalTool {
         "run_terminal_cmd"
     }
 
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(120)
+    }
+
     fn description(&self) -> &str {
         "Propose a command to run in a shell at the workspace root; the user approves it before it runs. Use non-interactive flags          (e.g. --yes) and pipe pagers to cat (`git log | cat`). Set is_background for a command that does not finish by itself, such as a dev server.          Commands time out after timeout_ms (default 30000)."
     }

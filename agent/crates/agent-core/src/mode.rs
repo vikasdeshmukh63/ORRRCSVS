@@ -46,6 +46,10 @@ pub const READ_TOOLS: &[&str] = &[
     "file_search",
     "find_files",
     "search",
+    "read_diagnostics",
+    "find_symbol",
+    "find_references",
+    "analyze_imports",
     "git",
     "web_search",
     "web_fetch",
@@ -55,4 +59,15 @@ pub const READ_TOOLS: &[&str] = &[
 ];
 
 /// Tools that change files or run commands.
-pub const WRITE_TOOLS: &[&str] = &["edit_file", "search_replace", "reapply", "write_file", "apply_patch", "move_file", "delete_file", "run_terminal_cmd", "run_terminal"];
+pub const WRITE_TOOLS: &[&str] = &[
+    "edit_file",
+    "search_replace",
+    "reapply",
+    "write_file",
+    "apply_patch",
+    "move_file",
+    "delete_file",
+    "run_terminal_cmd",
+    "run_terminal",
+    "git_write",
+];

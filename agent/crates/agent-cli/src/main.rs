@@ -293,6 +293,10 @@ fn print_human(event: &AgentEvent) {
         AgentEvent::Todos { items } => eprintln!("todo:
 {}", agent_core::todo_markdown(items)),
         AgentEvent::Error { message } => eprintln!("error: {message}"),
-        AgentEvent::Assistant { .. } | AgentEvent::Done { .. } | AgentEvent::ContextUsage { .. } => {}
+        AgentEvent::Assistant { .. }
+        | AgentEvent::Done { .. }
+        | AgentEvent::ContextUsage { .. }
+        | AgentEvent::StateChanged { .. }
+        | AgentEvent::Metrics { .. } => {}
     }
 }

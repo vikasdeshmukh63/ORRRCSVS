@@ -11,11 +11,17 @@ use crate::apply::ProviderApply;
 use crate::approval::{ApprovalRequest, Approver, Decision, approval_summary, needs_approval};
 use crate::changes::{ChangeKind, ChangeTracker};
 use crate::context::mode_guide;
-use crate::context_usage::{ContextUsage, measure};
+use crate::context_usage::{ContextUsage, estimate_tokens, measure};
 use crate::error::{AgentError, AgentResult};
+use crate::host::IdeHostBridge;
 use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 use crate::provider::{ChatRequest, Provider, ProviderStream};
+use crate::runtime::{
+    AgentRunState, ExecutionId, TraceRecord, TraceStore, UsageMetrics, estimate_cost_usd, trace_state_record,
+    verify_workspace_changes,
+};
+use crate::session::now_unix_ms;
 use crate::text_edit::{TextAction, clean_path, is_placeholder_path, parse_text_actions, protocol_prompt};
 use crate::tool_calls::{announces_action, attempted_tool_call, recover_tool_calls};
 use crate::tools::{TodoItem, ToolContext, ToolOutcome, ToolRegistry};
@@ -55,11 +61,22 @@ pub struct LoopConfig {
     pub approver: Option<Arc<dyn Approver>>,
     /// The model's context window in tokens, for `AgentEvent::ContextUsage`.
     pub context_window: usize,
+    /// Unique identifier for this execution run.
+    pub execution_id: ExecutionId,
+    /// Optional cooperative pause signal (`true` = paused).
+    pub pause: Option<watch::Receiver<bool>>,
+    /// Optional live IDE bridge for diagnostics & terminal snapshots.
+    pub host_bridge: Option<Arc<dyn IdeHostBridge>>,
+    /// Run post-edit verification checks (diagnostics, conflict markers, JSON syntax) before finishing.
+    pub verify_edits: bool,
+    /// Write JSONL execution traces to `<workspace>/.orca/traces/<execution_id>.jsonl`.
+    pub record_traces: bool,
 }
 
 impl std::fmt::Debug for LoopConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoopConfig")
+            .field("execution_id", &self.execution_id)
             .field("workspace_root", &self.workspace_root)
             .field("mode", &self.mode)
             .field("model", &self.model)
@@ -83,6 +100,11 @@ impl LoopConfig {
             changes: ChangeTracker::new(),
             approver: None,
             context_window: 128_000,
+            execution_id: ExecutionId::new(),
+            pause: None,
+            host_bridge: None,
+            verify_edits: true,
+            record_traces: false,
         }
     }
 }
@@ -115,6 +137,15 @@ pub enum AgentEvent {
     ContextUsage { usage: ContextUsage },
     /// The run's task list changed (`todo_write`).
     Todos { items: Vec<TodoItem> },
+    /// Runtime state machine transition (`Thinking`, `Planning`, `WaitingForApproval`, `RunningTools`, `Reviewing`, `Paused`, etc.).
+    StateChanged {
+        execution_id: ExecutionId,
+        state: AgentRunState,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+    /// Updated usage, latency, and cost telemetry for this execution.
+    Metrics { metrics: UsageMetrics },
     /// Something the user should know about the run (for example, the model can not call tools).
     Notice { text: String },
     Done { outcome: LoopOutcome },
@@ -144,6 +175,60 @@ struct RunState {
     call_retries: usize,
     /// Tool calls the model made through the API this run.
     tool_calls_made: usize,
+    /// Whether the post-edit verification gate has already run once this turn.
+    verification_ran: bool,
+    /// Cumulative usage metrics for telemetry and cost estimation.
+    metrics: UsageMetrics,
+    /// Start instant for duration tracking.
+    started_at: std::time::Instant,
+    /// Optional structured trace sink.
+    traces: Option<TraceStore>,
+}
+
+/// Wait while `pause` holds `true`, returning `true` if `cancel` fired while paused.
+async fn wait_if_paused(
+    pause: &Option<watch::Receiver<bool>>,
+    cancel: &watch::Receiver<bool>,
+    exec_id: ExecutionId,
+    resume_state: AgentRunState,
+    events: &broadcast::Sender<AgentEvent>,
+    traces: &Option<TraceStore>,
+) -> bool {
+    let Some(mut pause_rx) = pause.clone() else {
+        return *cancel.borrow();
+    };
+    if !*pause_rx.borrow() {
+        return *cancel.borrow();
+    }
+    let _ = events.send(AgentEvent::StateChanged {
+        execution_id: exec_id,
+        state: AgentRunState::Paused,
+        detail: Some("Paused by user".into()),
+    });
+    if let Some(store) = traces {
+        store.append_sync(&exec_id, &trace_state_record(&exec_id, AgentRunState::Paused, "Paused by user"));
+    }
+    loop {
+        if *cancel.borrow() {
+            return true;
+        }
+        if !*pause_rx.borrow() {
+            let _ = events.send(AgentEvent::StateChanged {
+                execution_id: exec_id,
+                state: resume_state,
+                detail: None,
+            });
+            return false;
+        }
+        tokio::select! {
+            res = pause_rx.changed() => {
+                if res.is_err() {
+                    return *cancel.borrow();
+                }
+            }
+            () = cancelled(cancel.clone()) => return true,
+        }
+    }
 }
 
 /// Resolves when cancel is signaled; never resolves if the sender is gone without signaling.
@@ -183,7 +268,28 @@ impl AgentLoop {
         cx.changes = self.config.changes.clone();
         cx.events = Some(events.clone());
         cx.apply_model = Some(Arc::new(ProviderApply::new(self.provider.clone(), self.config.model.clone())));
+        cx.host_bridge = self.config.host_bridge.clone();
         cx
+    }
+
+    fn emit_state(
+        &self,
+        state: AgentRunState,
+        detail: Option<String>,
+        events: &broadcast::Sender<AgentEvent>,
+        traces: &Option<TraceStore>,
+    ) {
+        let _ = events.send(AgentEvent::StateChanged {
+            execution_id: self.config.execution_id,
+            state,
+            detail: detail.clone(),
+        });
+        if let Some(store) = traces {
+            store.append_sync(
+                &self.config.execution_id,
+                &trace_state_record(&self.config.execution_id, state, detail.unwrap_or_default()),
+            );
+        }
     }
 
     /// Run until the model stops calling tools, the step budget is hit, or cancel is signaled.
@@ -196,37 +302,79 @@ impl AgentLoop {
         if !tools_enabled {
             text_mode = self.enter_text_mode(mode, &mut messages, &events);
         }
-        let mut state = RunState { approved_for_run: HashSet::new(), mentions: self.mentioned_files(&messages), call_retries: 0, tool_calls_made: 0 };
+        let traces = self
+            .config
+            .record_traces
+            .then(|| TraceStore::in_workspace(&self.config.workspace_root));
+        let mut state = RunState {
+            approved_for_run: HashSet::new(),
+            mentions: self.mentioned_files(&messages),
+            call_retries: 0,
+            tool_calls_made: 0,
+            verification_ran: false,
+            metrics: UsageMetrics::default(),
+            started_at: std::time::Instant::now(),
+            traces,
+        };
         // One context for the whole run, so the task list and `reapply`'s memory last from step to step.
         let cx = self.tool_context(&events);
 
         loop {
-            if *cancel.borrow() {
-                return Ok(self.finish(messages, steps, true, &events));
+            let think_state = if mode == AgentMode::Plan {
+                AgentRunState::Planning
+            } else {
+                AgentRunState::Thinking
+            };
+            if wait_if_paused(&self.config.pause, &cancel, self.config.execution_id, think_state, &events, &state.traces).await {
+                return Ok(self.finish(messages, steps, true, &mut state, &events));
             }
             if steps >= self.config.max_steps {
+                self.emit_state(
+                    AgentRunState::Failed,
+                    Some(format!("Step budget ({}) reached", self.config.max_steps)),
+                    &events,
+                    &state.traces,
+                );
                 return Err(AgentError::StepBudget(self.config.max_steps));
             }
             steps += 1;
+            self.emit_state(think_state, Some(format!("Step {steps}")), &events, &state.traces);
 
             let tools = if tools_enabled { self.tools.definitions_for(mode) } else { Vec::new() };
-            let _ = events.send(AgentEvent::ContextUsage { usage: measure(&messages, &tools, self.config.context_window) });
+            let usage = measure(&messages, &tools, self.config.context_window);
+            state.metrics.prompt_tokens += usage.used();
+            let _ = events.send(AgentEvent::ContextUsage { usage });
             let request = ChatRequest { messages: messages.clone(), tools, model: self.config.model.clone() };
-            let mut stream = self.provider.complete(request).await?;
+            let mut stream = match self.provider.complete(request).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    self.emit_state(AgentRunState::Failed, Some(err.to_string()), &events, &state.traces);
+                    return Err(err);
+                }
+            };
             let mut finished: Option<Message> = None;
             let mut tools_rejected = false;
+            let mut streamed_executing = false;
             while let Some(item) = stream.next().await {
                 if *cancel.borrow() {
-                    return Ok(self.finish(messages, steps, true, &events));
+                    return Ok(self.finish(messages, steps, true, &mut state, &events));
                 }
-                match item? {
-                    ProviderStream::Delta(token) => {
+                match item {
+                    Ok(ProviderStream::Delta(token)) => {
+                        if !streamed_executing && !token.is_empty() && mode != AgentMode::Plan {
+                            streamed_executing = true;
+                            self.emit_state(AgentRunState::Executing, None, &events, &state.traces);
+                        }
                         let _ = events.send(AgentEvent::Token { text: token });
                     }
-                    ProviderStream::Finished(message) => finished = Some(message),
-                    ProviderStream::ToolsUnsupported => {
+                    Ok(ProviderStream::Finished(message)) => finished = Some(message),
+                    Ok(ProviderStream::ToolsUnsupported) => {
                         tools_rejected = true;
                         break;
+                    }
+                    Err(err) => {
+                        self.emit_state(AgentRunState::Failed, Some(err.to_string()), &events, &state.traces);
+                        return Err(err);
                     }
                 }
             }
@@ -239,6 +387,18 @@ impl AgentLoop {
             }
 
             let mut assistant = finished.ok_or_else(|| AgentError::Provider("provider ended without a finished message".into()))?;
+            state.metrics.completion_tokens += estimate_tokens(&assistant.plain_text());
+            state.metrics.total_tokens = state.metrics.prompt_tokens + state.metrics.completion_tokens;
+            state.metrics.duration_ms = state.started_at.elapsed().as_millis() as u64;
+            state.metrics.estimated_cost_usd = estimate_cost_usd(
+                &self.config.model,
+                state.metrics.prompt_tokens,
+                state.metrics.completion_tokens,
+            );
+            let _ = events.send(AgentEvent::Metrics {
+                metrics: state.metrics.clone(),
+            });
+
             if !text_mode && assistant.tool_calls.as_ref().is_none_or(Vec::is_empty) {
                 // A model that was offered tools but wrote the call as JSON text: make it the call it meant.
                 if let Some((calls, rest)) = recover_tool_calls(&assistant.plain_text(), |name| self.tools.get(name).is_some()) {
@@ -263,7 +423,7 @@ impl AgentLoop {
                 if let Some(feedback) = feedback {
                     // Tools ran or some blocks failed: give the model the results and let it go on.
                     if *cancel.borrow() {
-                        return Ok(self.finish(messages, steps, true, &events));
+                        return Ok(self.finish(messages, steps, true, &mut state, &events));
                     }
                     messages.push(Message::text(Role::User, feedback));
                     continue;
@@ -271,6 +431,7 @@ impl AgentLoop {
                 if !text_mode && state.call_retries < MAX_CALL_RETRIES {
                     if let Some(name) = attempted_tool_call(&reply_text, |name| self.tools.get(name).is_some()) {
                         state.call_retries += 1;
+                        state.metrics.retries += 1;
                         let _ = events.send(AgentEvent::Notice { text: format!("The model's call to {name} could not be read; asking it to send the call again.") });
                         messages.push(Message::text(Role::User, format!("Your reply tried to call {name}, but the call could not be read, so nothing ran. Make the call again with the tool-calling API, or as one JSON object {{\"name\": ..., \"arguments\": {{...}}}} that uses double-quoted strings with newlines written as \\n.")));
                         continue;
@@ -279,15 +440,67 @@ impl AgentLoop {
                 if !text_mode && mode.is_write_capable() && state.tool_calls_made == 0 && state.call_retries < MAX_CALL_RETRIES && announces_action(&reply_text) {
                     // Said what it would do and stopped: local models often do. Cursor's models act in the same turn.
                     state.call_retries += 1;
+                    state.metrics.retries += 1;
                     let _ = events.send(AgentEvent::Notice { text: "The model described the change without making it; asking it to make it now.".into() });
                     messages.push(Message::text(Role::User, "You said what you would do but called no tool, so nothing has changed yet. Do it now with your tools (read_file to study the code, edit_file to change a file) instead of describing it."));
                     continue;
                 }
-                return Ok(self.finish(messages, steps, false, &events));
+                // Post-edit verification gate: check modified files for diagnostics, conflict markers, and syntax errors once.
+                if self.config.verify_edits
+                    && !state.verification_ran
+                    && mode.is_write_capable()
+                    && !self.config.changes.is_empty()
+                {
+                    state.verification_ran = true;
+                    self.emit_state(
+                        AgentRunState::Reviewing,
+                        Some("Verifying modified files…".into()),
+                        &events,
+                        &state.traces,
+                    );
+                    let report = verify_workspace_changes(
+                        &self.config.workspace_root,
+                        &self.config.changes,
+                        cx.host_bridge.as_deref(),
+                    );
+                    if !report.passed() && steps < self.config.max_steps {
+                        if let Some(prompt) = report.feedback_prompt() {
+                            state.metrics.retries += 1;
+                            let _ = events.send(AgentEvent::Notice {
+                                text: format!(
+                                    "Post-edit verification caught {} issue(s); asking agent to fix them.",
+                                    report.issues.len()
+                                ),
+                            });
+                            messages.push(Message::text(Role::User, prompt));
+                            continue;
+                        }
+                    }
+                }
+                return Ok(self.finish(messages, steps, false, &mut state, &events));
             }
 
             state.tool_calls_made += tool_calls.len();
+            state.metrics.tool_calls += tool_calls.len();
+            self.emit_state(
+                AgentRunState::RunningTools,
+                Some(format!("Running {} tool(s)", tool_calls.len())),
+                &events,
+                &state.traces,
+            );
             for call in tool_calls {
+                if wait_if_paused(
+                    &self.config.pause,
+                    &cancel,
+                    self.config.execution_id,
+                    AgentRunState::RunningTools,
+                    &events,
+                    &state.traces,
+                )
+                .await
+                {
+                    return Ok(self.finish(messages, steps, true, &mut state, &events));
+                }
                 let (content, is_error) = self.dispatch(&call, &cx, &cancel, &mut state, &events).await;
                 messages.push(ToolResultMessage { tool_call_id: call.id, name: call.name, content, is_error }.into());
             }
@@ -533,6 +746,21 @@ impl AgentLoop {
         });
         let (content, is_error) = self.run_call(call, cx, cancel, state, events).await;
         let duration_ms = started.elapsed().as_millis() as u64;
+        if let Some(store) = &state.traces {
+            store.append_sync(
+                &self.config.execution_id,
+                &TraceRecord {
+                    execution_id: self.config.execution_id.to_string(),
+                    timestamp_ms: now_unix_ms(),
+                    event: "tool_finished".into(),
+                    state: None,
+                    tool: Some(call.name.clone()),
+                    duration_ms: Some(duration_ms),
+                    is_error,
+                    detail: content.chars().take(240).collect(),
+                },
+            );
+        }
         let _ = events.send(AgentEvent::ToolFinished {
             name: call.name.clone(),
             id: call.id.clone(),
@@ -572,12 +800,19 @@ impl AgentLoop {
                 call_cx.terminal_approved = true;
             } else if let Some(approver) = &self.config.approver {
                 let summary = approval_summary(&call.name, &arguments);
+                self.emit_state(
+                    AgentRunState::WaitingForApproval,
+                    Some(format!("{}: {summary}", call.name)),
+                    events,
+                    &state.traces,
+                );
                 let _ = events.send(AgentEvent::ApprovalRequested { id: call.id.clone(), name: call.name.clone(), summary: summary.clone() });
                 let request = ApprovalRequest { id: call.id.clone(), tool: call.name.clone(), summary };
                 let decision = tokio::select! {
                     decision = approver.approve(request) => decision,
                     () = cancelled(cancel.clone()) => Decision::Deny,
                 };
+                self.emit_state(AgentRunState::RunningTools, None, events, &state.traces);
                 match decision {
                     Decision::Allow => call_cx.terminal_approved = true,
                     Decision::AllowForRun => {
@@ -589,14 +824,39 @@ impl AgentLoop {
             }
         }
 
-        let outcome = match tool.call(arguments, &call_cx).await {
-            Ok(outcome) => outcome,
-            Err(error) => ToolOutcome::err(error.to_string()),
+        let tool_timeout = tool.timeout();
+        let outcome = match tokio::time::timeout(tool_timeout, tool.call(arguments, &call_cx)).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => ToolOutcome::err(error.to_string()),
+            Err(_) => ToolOutcome::err(format!("tool `{}` timed out after {}s", call.name, tool_timeout.as_secs())),
         };
         (outcome.content, outcome.is_error)
     }
 
-    fn finish(&self, messages: Vec<Message>, steps: usize, cancelled: bool, events: &broadcast::Sender<AgentEvent>) -> LoopOutcome {
+    fn finish(
+        &self,
+        messages: Vec<Message>,
+        steps: usize,
+        cancelled: bool,
+        state: &mut RunState,
+        events: &broadcast::Sender<AgentEvent>,
+    ) -> LoopOutcome {
+        state.metrics.duration_ms = state.started_at.elapsed().as_millis() as u64;
+        state.metrics.total_tokens = state.metrics.prompt_tokens + state.metrics.completion_tokens;
+        state.metrics.estimated_cost_usd = estimate_cost_usd(
+            &self.config.model,
+            state.metrics.prompt_tokens,
+            state.metrics.completion_tokens,
+        );
+        let _ = events.send(AgentEvent::Metrics {
+            metrics: state.metrics.clone(),
+        });
+        let terminal_state = if cancelled {
+            AgentRunState::Cancelled
+        } else {
+            AgentRunState::Completed
+        };
+        self.emit_state(terminal_state, None, events, &state.traces);
         let outcome = LoopOutcome { messages, steps, cancelled };
         let _ = events.send(AgentEvent::Done { outcome: outcome.clone() });
         outcome

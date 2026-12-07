@@ -1,9 +1,14 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use futures::stream::{self, BoxStream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{AgentError, AgentResult};
+use crate::sse::{AnthropicStreamAssembler, OpenAiStreamAssembler, SseDecoder};
 use crate::types::{ContentPart, Message, Role, ToolCall};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,6 +36,57 @@ pub trait Provider: Send + Sync {
     fn supports_tools(&self, _model: &str) -> bool {
         true
     }
+}
+
+/// Automatic failover wrapper: tries `primary`, and on provider transport/HTTP error retries once on `fallback`.
+pub struct FallbackProvider {
+    pub primary: Arc<dyn Provider>,
+    pub fallback: Arc<dyn Provider>,
+    pub fallback_model: Option<String>,
+}
+
+impl FallbackProvider {
+    pub fn new(primary: Arc<dyn Provider>, fallback: Arc<dyn Provider>, fallback_model: Option<String>) -> Self {
+        Self {
+            primary,
+            fallback,
+            fallback_model,
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for FallbackProvider {
+    async fn complete(&self, request: ChatRequest) -> AgentResult<BoxStream<'static, AgentResult<ProviderStream>>> {
+        match self.primary.complete(request.clone()).await {
+            Ok(stream) => Ok(stream),
+            Err(primary_err) => {
+                let mut fb_request = request;
+                if let Some(model) = &self.fallback_model {
+                    fb_request.model = model.clone();
+                }
+                self.fallback.complete(fb_request).await.map_err(|fb_err| {
+                    AgentError::Provider(format!("primary failed ({primary_err}); fallback failed ({fb_err})"))
+                })
+            }
+        }
+    }
+
+    fn supports_tools(&self, model: &str) -> bool {
+        self.primary.supports_tools(model)
+    }
+}
+
+fn is_transient_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 502 | 503 | 504)
+}
+
+fn is_event_stream(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
 }
 
 /// Deterministic provider for tests and offline demos.
@@ -141,7 +197,7 @@ impl Provider for OpenAiCompatibleProvider {
             return Ok(Box::pin(stream::iter(vec![Ok(ProviderStream::ToolsUnsupported)])));
         }
         match self.chat_completion(&model, &messages, with_tools.then_some(request.tools.as_slice())).await {
-            Ok(payload) => openai_completion_stream(payload),
+            Ok(stream) => Ok(stream),
             Err(error) if with_tools && tools_unsupported(&error.to_string()) => {
                 // Remember it, and tell the loop instead of quietly answering without tools: the loop
                 // then switches to the text edit protocol so the agent can still change files.
@@ -175,29 +231,130 @@ impl OpenAiCompatibleProvider {
 }
 
 impl OpenAiCompatibleProvider {
-    async fn chat_completion(&self, model: &str, messages: &[Value], tools: Option<&[Value]>) -> AgentResult<Value> {
+    async fn chat_completion(
+        &self,
+        model: &str,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+    ) -> AgentResult<BoxStream<'static, AgentResult<ProviderStream>>> {
         let mut body = json!({
             "model": model,
             "messages": messages,
+            "stream": true,
         });
         if let Some(tools) = tools.filter(|list| !list.is_empty()) {
             body["tools"] = json!(tools);
         }
 
         let url = format!("{}/chat/completions", self.base_url);
-        let mut http = self.client.post(&url).json(&body);
-        if let Some(key) = &self.api_key {
-            http = http.bearer_auth(key);
-        }
+        let response = send_with_retries(|| {
+            let mut http = self.client.post(&url).json(&body);
+            if let Some(key) = &self.api_key {
+                http = http.bearer_auth(key);
+            }
+            http
+        })
+        .await?;
 
-        let response = http.send().await.map_err(|error| AgentError::Provider(error.to_string()))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            return Err(AgentError::Provider(format!("HTTP {status}: {text}")));
+        if is_event_stream(&response) {
+            Ok(openai_sse_stream(response))
+        } else {
+            let payload: Value = response.json().await.map_err(|error| AgentError::Provider(error.to_string()))?;
+            openai_completion_stream(payload)
         }
-        response.json().await.map_err(|error| AgentError::Provider(error.to_string()))
     }
+}
+
+async fn send_with_retries<F>(mut build: F) -> AgentResult<reqwest::Response>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    let mut attempt = 0usize;
+    loop {
+        let result = build().send().await;
+        match result {
+            Ok(response) if response.status().is_success() => return Ok(response),
+            Ok(response) if is_transient_status(response.status()) && attempt < 2 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+            }
+            Ok(response) => {
+                let status = response.status();
+                let text = response.text().await.unwrap_or_default();
+                return Err(AgentError::Provider(format!("HTTP {status}: {text}")));
+            }
+            Err(err) if (err.is_timeout() || err.is_connect()) && attempt < 2 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+            }
+            Err(err) => return Err(AgentError::Provider(err.to_string())),
+        }
+    }
+}
+
+fn openai_sse_stream(response: reqwest::Response) -> BoxStream<'static, AgentResult<ProviderStream>> {
+    struct State {
+        response: Option<reqwest::Response>,
+        decoder: SseDecoder,
+        assembler: OpenAiStreamAssembler,
+        queue: VecDeque<AgentResult<ProviderStream>>,
+        done: bool,
+    }
+    let initial = State {
+        response: Some(response),
+        decoder: SseDecoder::new(),
+        assembler: OpenAiStreamAssembler::new(),
+        queue: VecDeque::new(),
+        done: false,
+    };
+    Box::pin(stream::unfold(initial, |mut st| async move {
+        loop {
+            if let Some(item) = st.queue.pop_front() {
+                return Some((item, st));
+            }
+            if st.done {
+                return None;
+            }
+            let Some(resp) = st.response.as_mut() else {
+                st.done = true;
+                for ev in st.assembler.finish() {
+                    st.queue.push_back(Ok(ev));
+                }
+                continue;
+            };
+            match resp.chunk().await {
+                Ok(Some(bytes)) => {
+                    for frame in st.decoder.push_bytes(&bytes) {
+                        for ev in st.assembler.on_frame(&frame) {
+                            let is_finished = matches!(ev, ProviderStream::Finished(_));
+                            st.queue.push_back(Ok(ev));
+                            if is_finished {
+                                st.done = true;
+                                st.response = None;
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {
+                    for frame in st.decoder.finish() {
+                        for ev in st.assembler.on_frame(&frame) {
+                            st.queue.push_back(Ok(ev));
+                        }
+                    }
+                    for ev in st.assembler.finish() {
+                        st.queue.push_back(Ok(ev));
+                    }
+                    st.done = true;
+                    st.response = None;
+                }
+                Err(err) => {
+                    st.done = true;
+                    st.response = None;
+                    return Some((Err(AgentError::Provider(err.to_string())), st));
+                }
+            }
+        }
+    }))
 }
 
 fn tools_unsupported(message: &str) -> bool {
@@ -270,6 +427,7 @@ impl Provider for AnthropicProvider {
             "model": model,
             "max_tokens": 4096,
             "messages": messages,
+            "stream": true,
         });
         if !system.is_empty() {
             body["system"] = json!(system);
@@ -280,21 +438,22 @@ impl Provider for AnthropicProvider {
         }
 
         let url = format!("{}/v1/messages", self.base_url);
-        let mut http = self
-            .client
-            .post(&url)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .json(&body);
-        if let Some(key) = &self.api_key {
-            http = http.header("x-api-key", key);
-        }
+        let response = send_with_retries(|| {
+            let mut http = self
+                .client
+                .post(&url)
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .json(&body);
+            if let Some(key) = &self.api_key {
+                http = http.header("x-api-key", key);
+            }
+            http
+        })
+        .await?;
 
-        let response = http.send().await.map_err(|error| AgentError::Provider(error.to_string()))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            return Err(AgentError::Provider(format!("HTTP {status}: {text}")));
+        if is_event_stream(&response) {
+            return Ok(anthropic_sse_stream(response));
         }
 
         let payload: Value = response.json().await.map_err(|error| AgentError::Provider(error.to_string()))?;
@@ -332,6 +491,71 @@ impl Provider for AnthropicProvider {
         let events = vec![Ok(ProviderStream::Delta(text)), Ok(ProviderStream::Finished(message))];
         Ok(Box::pin(stream::iter(events)))
     }
+}
+
+fn anthropic_sse_stream(response: reqwest::Response) -> BoxStream<'static, AgentResult<ProviderStream>> {
+    struct State {
+        response: Option<reqwest::Response>,
+        decoder: SseDecoder,
+        assembler: AnthropicStreamAssembler,
+        queue: VecDeque<AgentResult<ProviderStream>>,
+        done: bool,
+    }
+    let initial = State {
+        response: Some(response),
+        decoder: SseDecoder::new(),
+        assembler: AnthropicStreamAssembler::new(),
+        queue: VecDeque::new(),
+        done: false,
+    };
+    Box::pin(stream::unfold(initial, |mut st| async move {
+        loop {
+            if let Some(item) = st.queue.pop_front() {
+                return Some((item, st));
+            }
+            if st.done {
+                return None;
+            }
+            let Some(resp) = st.response.as_mut() else {
+                st.done = true;
+                for ev in st.assembler.finish() {
+                    st.queue.push_back(Ok(ev));
+                }
+                continue;
+            };
+            match resp.chunk().await {
+                Ok(Some(bytes)) => {
+                    for frame in st.decoder.push_bytes(&bytes) {
+                        for ev in st.assembler.on_frame(&frame) {
+                            let is_finished = matches!(ev, ProviderStream::Finished(_));
+                            st.queue.push_back(Ok(ev));
+                            if is_finished {
+                                st.done = true;
+                                st.response = None;
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {
+                    for frame in st.decoder.finish() {
+                        for ev in st.assembler.on_frame(&frame) {
+                            st.queue.push_back(Ok(ev));
+                        }
+                    }
+                    for ev in st.assembler.finish() {
+                        st.queue.push_back(Ok(ev));
+                    }
+                    st.done = true;
+                    st.response = None;
+                }
+                Err(err) => {
+                    st.done = true;
+                    st.response = None;
+                    return Some((Err(AgentError::Provider(err.to_string())), st));
+                }
+            }
+        }
+    }))
 }
 
 fn to_anthropic_messages(messages: &[Message]) -> (String, Vec<Value>) {

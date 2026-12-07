@@ -1,6 +1,7 @@
 //! Typed tools with JSON schemas for the provider and a shared execution context.
 
 mod apply_patch;
+mod code_intel;
 mod codebase_search;
 mod delete_file;
 mod echo;
@@ -21,6 +22,7 @@ mod web_search;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -29,17 +31,19 @@ use tokio::sync::broadcast;
 use crate::apply::ApplyModel;
 use crate::changes::ChangeTracker;
 use crate::error::AgentError;
+use crate::host::IdeHostBridge;
 use crate::loop_::AgentEvent;
 use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 
 pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool, WriteFileTool};
+pub use code_intel::{AnalyzeImportsTool, FindReferencesTool, FindSymbolTool, ReadDiagnosticsTool};
 pub use codebase_search::{CodebaseSearchArgs, CodebaseSearchTool};
 pub use delete_file::{DeleteFileArgs, DeleteFileTool};
 pub use echo::EchoTool;
 pub use edit_file::{EditFileArgs, EditFileTool, ReapplyArgs, ReapplyTool, SearchReplaceArgs, SearchReplaceTool};
 pub use find_files::{FindFilesArgs, FindFilesTool};
-pub use git::GitTool;
+pub use git::{GitTool, GitWriteTool};
 pub use graphify_query::{GraphifyQueryArgs, GraphifyQueryTool};
 pub use list_dir::{ListDirArgs, ListDirTool};
 pub use move_file::{MoveFileArgs, MoveFileTool};
@@ -109,6 +113,8 @@ pub struct ToolContext {
     pub edits: Arc<Mutex<HashMap<String, LastEdit>>>,
     /// The run's task list (`todo_write`).
     pub todos: Arc<Mutex<Vec<TodoItem>>>,
+    /// Optional bridge to live IDE state (diagnostics, integrated terminal output).
+    pub host_bridge: Option<Arc<dyn IdeHostBridge>>,
 }
 
 impl ToolContext {
@@ -124,6 +130,7 @@ impl ToolContext {
             apply_model: None,
             edits: Arc::default(),
             todos: Arc::default(),
+            host_bridge: None,
         }
     }
 
@@ -163,6 +170,11 @@ pub trait Tool: Send + Sync {
     fn parameters_schema(&self) -> Value;
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError>;
+
+    /// Maximum wall-clock execution time allowed for a single invocation of this tool.
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
 
     /// A hidden tool still runs when called by name but is not offered to the model (legacy aliases).
     fn hidden(&self) -> bool {
@@ -209,6 +221,10 @@ impl Tool for AliasTool {
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
         self.target.call(arguments, cx).await
+    }
+
+    fn timeout(&self) -> Duration {
+        self.target.timeout()
     }
 
     fn hidden(&self) -> bool {
@@ -281,6 +297,11 @@ impl ToolRegistry {
         registry.register(Arc::new(WebSearchTool));
         registry.register(Arc::new(WebFetchTool));
         registry.register(Arc::new(GitTool));
+        registry.register(Arc::new(GitWriteTool));
+        registry.register(Arc::new(ReadDiagnosticsTool));
+        registry.register(Arc::new(FindSymbolTool));
+        registry.register(Arc::new(FindReferencesTool));
+        registry.register(Arc::new(AnalyzeImportsTool));
         registry.register(Arc::new(TodoWriteTool));
         registry.register(Arc::new(GraphifyQueryTool));
         registry
