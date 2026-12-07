@@ -16,7 +16,8 @@ pub struct Injection {
 /// `None` where upstream answers `IShellIntegrationInjectionFailure`. `path_prefix` is the PATH the extensions
 /// prepend (`addEnvMixinPathPrefix`), `zdotdir` the temp folder for zsh and `user_zdotdir` the user's own.
 pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path, path_prefix: &str, zdotdir: &Path, user_zdotdir: &str) -> Option<Injection> {
-    let shell = executable.file_name()?.to_string_lossy().into_owned();
+    // Windows file names are `bash.exe` / `pwsh.exe`; strip the extension so matching matches Unix.
+    let shell = executable.file_stem()?.to_string_lossy().to_ascii_lowercase();
     let mut env = HashMap::from([("VSCODE_INJECTION".to_owned(), "1".to_owned())]);
     if !nonce.is_empty() {
         env.insert("VSCODE_NONCE".into(), nonce.into());
@@ -26,7 +27,8 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
             env.insert("VSCODE_PATH_PREFIX".into(), path_prefix.into());
         }
     };
-    let scripts = scripts.to_string_lossy();
+    let scripts_path = scripts;
+    let scripts = scripts_path.to_string_lossy();
     let stable = ("VSCODE_STABLE".to_owned(), if crate::product::is_stable() { "1" } else { "0" }.to_owned());
     let mut files_to_copy = Vec::new();
     let new_args = match shell.as_str() {
@@ -54,11 +56,19 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
             add_path_prefix(&mut env);
             new_args
         }
-        "pwsh" => {
+        // PowerShell 7 (`pwsh`) and Windows PowerShell (`powershell.exe`).
+        "pwsh" | "powershell" => {
+            // Windows uses try/catch so a missing or broken script does not kill the shell (terminalEnvironment.ts).
+            let ps1 = if cfg!(windows) { scripts_path.join("shellIntegration.ps1").to_string_lossy().replace('/', "\\") } else { format!("{scripts}/shellIntegration.ps1") };
+            let command = if cfg!(windows) {
+                format!("try {{ . \"{ps1}\" }} catch {{}}")
+            } else {
+                format!(". \"{ps1}\"")
+            };
             let new_args = if args.is_empty() || are_pwsh_implied_args(args) {
-                vec!["-noexit".into(), "-command".into(), format!(". \"{scripts}/shellIntegration.ps1\"")]
+                vec!["-noexit".into(), "-command".into(), command]
             } else if are_pwsh_login_args(args) {
-                vec!["-l".into(), "-noexit".into(), "-command".into(), format!(". \"{scripts}/shellIntegration.ps1\"")]
+                vec!["-l".into(), "-noexit".into(), "-command".into(), command]
             } else {
                 return None;
             };

@@ -146,8 +146,13 @@ impl Workbench {
             let inspected = settings.configuration.inspect(STARTUP_EDITOR_KEY, &Default::default());
             (inspected.value.and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default(), inspected.user_local.value.is_some() || inspected.workspace.value.is_some())
         };
+        // ORRRCSVS: empty window keeps Welcome / walkthrough. With a folder open, skip Welcome so the empty
+        // editor can show the Orca logo + tip rows instead.
+        let has_folder = self.workspace().is_some_and(|workspace| !workspace.folders.is_empty());
+        let skip_welcome = skip_welcome || has_folder;
         let old_enabled = self.setting("workbench.welcome.enabled");
-        let decision = walkthroughs::startup_editor(&value, user_set, Some(&old_enabled), skip_welcome, self.workspace().is_none(), self.editors.active().is_some());
+        let empty_workbench = !has_folder;
+        let decision = walkthroughs::startup_editor(&value, user_set, Some(&old_enabled), skip_welcome, empty_workbench, self.editors.active().is_some());
         match decision {
             Some(StartupEditor::WelcomePage) => self.open_welcome_page(true, window, cx),
             Some(StartupEditor::Readme) => self.open_readme(window, cx),

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Build debug Orca and launch it from the repo checkout (no installer).
+# Usage (from repo root):
+#   agent/scripts/dev-run
+#   agent/scripts/dev-run --release
+#   agent/scripts/dev-run -- path/to/folder
+# Extra args after `--` go to orca (folders, --user-data-dir, …).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+profile=debug
+cargo_args=(build -p app)
+run_args=()
+while (($#)); do
+	case "$1" in
+	--release)
+		profile=release
+		cargo_args=(build --release -p app)
+		shift
+		;;
+	--)
+		shift
+		run_args=("$@")
+		break
+		;;
+	-h | --help)
+		sed -n '2,8p' "$0"
+		exit 0
+		;;
+	*)
+		run_args+=("$1")
+		shift
+		;;
+	esac
+done
+
+# Zig is required for libghostty-vt on Windows; keep a common winget path if missing.
+if ! command -v zig >/dev/null 2>&1; then
+	for candidate in \
+		"$LOCALAPPDATA/Microsoft/WinGet/Packages/zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe"/zig-*-windows-*/ \
+		"$HOME/AppData/Local/Microsoft/WinGet/Packages/zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe"/zig-*-windows-*/; do
+		# shellcheck disable=SC2086
+		for dir in $candidate; do
+			if [[ -x "${dir}zig.exe" || -x "${dir}zig" ]]; then
+				export PATH="${dir}:$PATH"
+				break 2
+			fi
+		done
+	done
+fi
+
+if [[ ! -f upstream/package.json ]]; then
+	echo "missing upstream/: clone VS Code 1.148.0 into upstream/ (see agent/docs/WINDOWS.md)" >&2
+	exit 1
+fi
+if [[ ! -f out-exthost/bootstrap-exthost.js ]]; then
+	echo "missing out-exthost/: run: bun port/tools/build-exthost" >&2
+	exit 1
+fi
+
+echo "building $profile orca…"
+(cd native && cargo "${cargo_args[@]}")
+
+exe="native/target/$profile/orca"
+[[ -f "${exe}.exe" ]] && exe="${exe}.exe"
+if [[ ! -f "$exe" ]]; then
+	echo "build finished but $exe is missing" >&2
+	exit 1
+fi
+
+echo "launching $exe ${run_args[*]-}"
+exec "$exe" "${run_args[@]+"${run_args[@]}"}"

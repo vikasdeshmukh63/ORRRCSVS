@@ -12,6 +12,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+# ORRRCSVS overlay: in-process agent loop (secondary side bar chat). Soft-fork path dep into `agent/`.
+agent-core = { path = "../../../agent/crates/agent-core" }
 ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true
@@ -23,6 +25,7 @@ exthost = { path = "../exthost" }
 files = { path = "../files" }
 futures = "0.3"
 getrandom = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 icu_collator = "2"
 icu_locale_core = "2"
 icu_segmenter = "2"
@@ -72,6 +75,7 @@ webview2-com = "0.38"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",

@@ -187,11 +187,17 @@ fn workspace_uris(workspace: Option<&Workspace>) -> Vec<PathBuf> {
 /// workspace, or one whose `getExtensionUntrustedWorkspaceSupportType` is `false`. `configured` is the
 /// `extensions.supportUntrustedWorkspaces` setting; the product overrides none. `filterEnabledExtensions` never
 /// disables an extension under development.
+///
+/// Built-ins are never "inside the workspace" for this check. With `VSCODE_SRC` / app_root under the opened
+/// folder (opening this checkout), `location.starts_with(folder)` would otherwise strip `theme-defaults` and
+/// the window fails to open (`no extension contributes the color theme …`).
 pub fn disabled_when_untrusted(extension: &ScannedExtension, workspace: Option<&Workspace>, configured: &Value) -> bool {
     if extension.description["isUnderDevelopment"] == true {
         return false;
     }
-    if workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| extension.location.starts_with(&folder.path))) {
+    if extension.description["isBuiltin"] != true
+        && workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| extension.location.starts_with(&folder.path)))
+    {
         return true;
     }
     let manifest = &extension.description;

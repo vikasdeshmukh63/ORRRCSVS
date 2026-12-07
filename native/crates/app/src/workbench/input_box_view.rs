@@ -55,11 +55,17 @@ pub enum InputId {
     DebugConsoleFilter,
     TestingFilter,
     TrustedPath,
+    /// ORRRCSVS overlay: Orca Agent chat composer in the AuxiliaryBar.
+    AgentChat,
+    /// Orca Agent settings: API key / model / base URL fields.
+    AgentApiKey,
+    AgentModel,
+    AgentBaseUrl,
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 31] = [
+const INPUTS: [InputId; 35] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -91,6 +97,10 @@ const INPUTS: [InputId; 31] = [
     InputId::DebugConsoleFilter,
     InputId::TestingFilter,
     InputId::TrustedPath,
+    InputId::AgentChat,
+    InputId::AgentApiKey,
+    InputId::AgentModel,
+    InputId::AgentBaseUrl,
 ];
 
 /// The view state of one input element.
@@ -216,6 +226,10 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_view,
             InputId::Rename => &self.rename.view,
             InputId::TrustedPath => &self.trust_editor.path_view,
+            InputId::AgentChat => &self.agent_chat.input_view,
+            InputId::AgentApiKey => &self.agent_chat.settings.api_key_view,
+            InputId::AgentModel => &self.agent_chat.settings.model_view,
+            InputId::AgentBaseUrl => &self.agent_chat.settings.base_url_view,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -258,6 +272,10 @@ impl Workbench {
             InputId::NotebookReplace => &mut self.notebook_views.find.replace_view,
             InputId::Rename => &mut self.rename.view,
             InputId::TrustedPath => &mut self.trust_editor.path_view,
+            InputId::AgentChat => &mut self.agent_chat.input_view,
+            InputId::AgentApiKey => &mut self.agent_chat.settings.api_key_view,
+            InputId::AgentModel => &mut self.agent_chat.settings.model_view,
+            InputId::AgentBaseUrl => &mut self.agent_chat.settings.base_url_view,
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                 Some(input) => &mut input.view,
                 None => &mut self.rename.view,
@@ -300,6 +318,10 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_focus,
             InputId::Rename => &self.rename.focus,
             InputId::TrustedPath => self.trust_editor.path_focus.as_ref().unwrap_or(&self.rename.focus),
+            InputId::AgentChat => &self.agent_chat.input_focus,
+            InputId::AgentApiKey => &self.agent_chat.settings.api_key_focus,
+            InputId::AgentModel => &self.agent_chat.settings.model_focus,
+            InputId::AgentBaseUrl => &self.agent_chat.settings.base_url_focus,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -339,6 +361,10 @@ impl Workbench {
             InputId::NotebookReplace => Some(&self.notebook_views.find.replace_input),
             InputId::Rename => self.rename.widget.as_ref().map(|widget| &widget.input),
             InputId::TrustedPath => self.trust_editor.edit.as_ref().map(|(_, input)| input),
+            InputId::AgentChat => Some(&self.agent_chat.input),
+            InputId::AgentApiKey => Some(&self.agent_chat.settings.api_key),
+            InputId::AgentModel => Some(&self.agent_chat.settings.model),
+            InputId::AgentBaseUrl => Some(&self.agent_chat.settings.base_url),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -490,6 +516,25 @@ impl Workbench {
                 self.edit_trusted_path_input(edit, cx);
                 Outcome::done()
             }
+            InputId::AgentChat => {
+                self.edit_agent_chat_input(edit, window, cx);
+                Outcome::done()
+            }
+            InputId::AgentApiKey => {
+                edit(&mut self.agent_chat.settings.api_key);
+                cx.notify();
+                Outcome::done()
+            }
+            InputId::AgentModel => {
+                edit(&mut self.agent_chat.settings.model);
+                cx.notify();
+                Outcome::done()
+            }
+            InputId::AgentBaseUrl => {
+                edit(&mut self.agent_chat.settings.base_url);
+                cx.notify();
+                Outcome::done()
+            }
             InputId::Dialog(index) => {
                 if let Some(input) = self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                     edit(&mut input.input);
@@ -532,7 +577,8 @@ impl Workbench {
     pub(super) fn input_text_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Outcome> {
         let id = self.focused_input(window)?;
         let selected = self.input_box(id)?.selected_text();
-        let password = id == InputId::QuickInput && self.quick_inputs.current().is_some_and(|input| input.password);
+        let password = id == InputId::AgentApiKey
+            || (id == InputId::QuickInput && self.quick_inputs.current().is_some_and(|input| input.password));
         match command {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" if selected.is_empty() || password => return Some(Outcome::done()),
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected)),
@@ -560,6 +606,39 @@ impl Workbench {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
+        }
+        // Orca Agent: @-mention navigation / accept, else Enter submits the in-panel composer.
+        if id == InputId::AgentChat && !modifiers.control && !modifiers.alt && !modifiers.platform {
+            if self.agent_mention_open() {
+                match keystroke.key.as_str() {
+                    "up" if !modifiers.shift => {
+                        cx.stop_propagation();
+                        self.move_mention_suggest(-1, cx);
+                        return;
+                    }
+                    "down" if !modifiers.shift => {
+                        cx.stop_propagation();
+                        self.move_mention_suggest(1, cx);
+                        return;
+                    }
+                    "tab" | "enter" if !modifiers.shift => {
+                        cx.stop_propagation();
+                        self.accept_mention_suggest(window, cx);
+                        return;
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        self.dismiss_mention_suggest(cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if keystroke.key == "enter" && !modifiers.shift {
+                cx.stop_propagation();
+                self.accept_agent_chat_input(window, cx);
+                return;
+            }
         }
         if modifiers.control || self.input_view(id).marked.is_some() {
             return;
@@ -762,6 +841,10 @@ impl Workbench {
                 InputId::NotebookReplace => "notebook-replace-text".into(),
                 InputId::Rename => "rename-input-text".into(),
                 InputId::TrustedPath => "trusted-path-input-text".into(),
+                InputId::AgentChat => "orca-agent-chat-input-text".into(),
+                InputId::AgentApiKey => "orca-agent-api-key-text".into(),
+                InputId::AgentModel => "orca-agent-model-text".into(),
+                InputId::AgentBaseUrl => "orca-agent-base-url-text".into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()

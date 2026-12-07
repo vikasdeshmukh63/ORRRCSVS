@@ -736,7 +736,29 @@ pub fn default_keybindings_in(os: Os, extensions: &[ScannedExtension]) -> Vec<It
     }
     weighted.sort_by(|a, b| a.weight.cmp(&b.weight).then_with(|| a.item.command.cmp(&b.item.command)).then(a.order.cmp(&b.order)));
     items.extend(weighted.into_iter().map(|weighted| weighted.item));
+    // ORRRCSVS overlay: empty-editor tips (New Agent / Maximize Chat) match Cursor's chords.
+    items.extend(orca_overlay_keybindings(os));
     items
+}
+
+/// Soft-fork defaults for the Cursor-style empty-editor watermark and agent commands.
+fn orca_overlay_keybindings(os: Os) -> Vec<Item> {
+    let rows: &[&str] = match os {
+        Os::Macintosh => &[
+            r#"{"key":"cmd+shift+l","command":"orr.workbench.action.openAgentChat"}"#,
+            r#"{"key":"cmd+alt+e","command":"workbench.action.toggleMaximizedAuxiliaryBar"}"#,
+        ],
+        Os::Windows | Os::Linux => &[
+            r#"{"key":"ctrl+shift+l","command":"orr.workbench.action.openAgentChat"}"#,
+            r#"{"key":"ctrl+alt+e","command":"workbench.action.toggleMaximizedAuxiliaryBar"}"#,
+        ],
+    };
+    rows.iter()
+        .map(|row| {
+            let value: Value = serde_json::from_str(row).expect("orca overlay keybinding is JSON");
+            rule_item(&value, value["key"].as_str().expect("key"), true).expect("command")
+        })
+        .collect()
 }
 
 /// keybindingsExport.contribution.ts `_getDefaultKeybindingsContentForOS` on macOS: the core rows in registry order, then

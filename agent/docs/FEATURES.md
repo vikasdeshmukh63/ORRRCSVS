@@ -16,16 +16,16 @@ Build these first. Without them there is no real agent.
 
 | ID | Feature | Description | Status |
 |---|---|---|---|
-| A1 | Agent loop | Model → tool_calls → execute → results → repeat; cancel, timeout, max steps | todo |
-| A2 | Provider layer | Pluggable LLM backends (OpenAI-compatible, Anthropic, local/Ollama, etc.); secrets outside the repo (OS keychain / env) | todo |
-| A3 | Tool runtime | Typed tools with permissions, streaming progress, structured errors | todo |
-| A4 | Context assembly | Rules (`AGENTS*`, project rules), open files, selection, git diff, search hits, graphify hints; stay inside token budget | todo |
-| A5 | Chat panel UI | Side bar / secondary side bar; threads; streaming tokens and tool cards | todo |
-| A6 | Modes | Ask (read-only) / Agent (edit) / Plan (propose then wait for confirm) | todo |
-| A7 | Edit application | Propose multi-file diffs; apply / reject; undo | todo |
-| A8 | Terminal tool | Run commands with cwd, timeout, output capture; approval policy | todo |
-| A9 | Session persistence | Save / resume threads; export transcript | todo |
-| A10 | Settings | Model, API base URL, keys, tool allowlists, step/token budgets | todo |
+| A1 | Agent loop | Model → tool_calls → execute → results → repeat; cancel, timeout, max steps | doing |
+| A2 | Provider layer | Pluggable LLM backends (OpenAI-compatible, Anthropic, local/Ollama, etc.); secrets outside the repo (OS keychain / env) | done |
+| A3 | Tool runtime | Typed tools with permissions, streaming progress, structured errors | doing |
+| A4 | Context assembly | Rules (`AGENTS*`, project rules), open files, selection, git diff, search hits, graphify hints; stay inside token budget | doing |
+| A5 | Chat panel UI | Secondary side bar **Orca Agent**; in-panel `InputBox` composer (Enter submits; no center QuickInput); streaming tokens and tool cards | doing |
+| A6 | Modes | Ask (read-only) / Agent (edit) / Plan (propose then wait for confirm) | doing |
+| A7 | Edit application | Propose multi-file diffs; apply / reject; undo | doing |
+| A8 | Terminal tool | Run commands with cwd, timeout, output capture; approval policy | doing |
+| A9 | Session persistence | Save / resume threads; export transcript | doing |
+| A10 | Settings | Model, API base URL, keys, tool allowlists, step/token budgets | done |
 
 **Likely homes (see ARCHITECTURE.md):** loop/tools/providers in `agent/` then `native/crates/agent_*`; chat as a thin Workbench view; never block the GPUI main thread on LLM or network I/O.
 
@@ -37,11 +37,11 @@ Features users expect from Cursor / Copilot-class products.
 
 | ID | Feature | Description | Status |
 |---|---|---|---|
-| B1 | Inline edit (Cmd-K style) | Selection → instruction → in-editor diff | todo |
+| B1 | Inline edit (Cmd-K style) | Selection → instruction → in-editor diff | doing |
 | B2 | Inline completion | Ghost-text completions; separable from the agent loop | todo |
-| B3 | @-mentions | Attach files, folders, symbols, docs, git, terminals, URLs into context | todo |
+| B3 | @-mentions | `@` in Agent chat shows matching file suggestions; Tab/Enter insert `@path`; attachments load into the turn | doing |
 | B4 | Apply / accept hunks | Per-hunk accept in multi-file patches | todo |
-| B5 | Checkpoints / restore | Snapshot before an agent wave; one-click rewind | todo |
+| B5 | Checkpoints / restore | Snapshot before an agent wave; one-click rewind | doing |
 | B6 | Rules system | User + project + glob-scoped rules (align with `.cursor/rules` and `AGENTS*.md`) | todo |
 | B7 | MCP client | Connect MCP servers; expose tools to the agent (VSRustium left MCP out) | todo |
 | B8 | Subagents | Parallel explore / test / review workers with scoped tools | todo |
@@ -59,8 +59,8 @@ Differentiate on Rust/GPUI, soft-fork hygiene, and local-first defaults—not on
 | ID | Feature | Gap we fill | Status |
 |---|---|---|---|
 | C1 | Native-perf agent | Agent + UI without Electron AI tax; keep main thread free | todo |
-| C2 | Graphify-first context | Codebase Q&A and blast-radius via `graphify-out/` (not only embedding RAG). UI: Explorer **Build Codebase Graph** button, Command Palette, one-time folder-open offer (`orr.workbench.action.runGraphify` → `graphify update`). Agent-tool wiring still todo. | doing |
-| C3 | Soft-fork sync hygiene | Prefer `agent/` overlay; warn before editing upstream-owned `native/` / `port/` | todo |
+| C2 | Graphify-first context | Codebase Q&A and blast-radius via `graphify-out/` (not only embedding RAG). UI: Explorer **Build Codebase Graph** button, Command Palette, one-time folder-open offer (`orr.workbench.action.runGraphify` → `graphify update`). Agent tool: `graphify_query`. | doing |
+| C3 | Soft-fork sync hygiene | Prefer `agent/` overlay; warn before editing upstream-owned `native/` / `port/` | doing |
 | C4 | Port-aware agent | Understand ledger / `ARCHITECTURE.md` / 1:1 port rules when touching VSRustium code | todo |
 | C5 | Privacy-local by default | No Microsoft telemetry/sign-in; local models first-class (matches VSRustium ethos) | todo |
 | C6 | Deterministic tool replay | Record tool traces for CI and evals | todo |
@@ -107,10 +107,10 @@ Do not spend harness MVP effort on these unless product priority changes.
 | Phase | Scope | Exit criteria | Status |
 |---|---|---|---|
 | 0 | Docs | This file + ARCHITECTURE boundaries agreed | done |
-| 1 | Skeleton | `agent-core` (or `agent/`) loop, tool trait, mock provider; no UI | todo |
-| 2 | Tools MVP | `read_file`, search, `apply_patch`, `run_terminal`; Ask vs Agent permissions | todo |
-| 3 | Chat UI | Streaming panel + thread store; work off UI thread | todo |
-| 4 | Editor integration | Inline edit, @files, checkpoints | todo |
+| 1 | Skeleton | `agent-core` (or `agent/`) loop, tool trait, mock provider; no UI | done |
+| 2 | Tools MVP | `read_file`, search, `apply_patch`, `run_terminal`; Ask vs Agent permissions | done |
+| 3 | Chat UI | Streaming panel + thread store; work off UI thread | done |
+| 4 | Editor integration | Inline edit, @files, checkpoints | doing |
 | 5 | Differentiators | Graphify tool, protected-path policy, MCP, `vscode.lm` bridge, Cursor rules import | todo |
 | 6 | Subagents + hooks + evals | Parallel workers, richer hooks, CI harness tests | todo |
 
@@ -165,3 +165,11 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 |---|---|
 | 2026-12-02 | Initial roadmap (sections A–J) from soft-fork scaffold planning |
 | 2026-12-02 | C2 UI: Explorer / palette / offer for `graphify update` (`feat/graphify-explorer-button`) |
+| 2026-12-03 | Phase 1: `agent/` Cargo workspace + `agent-core` (loop, MockProvider, MVP tools, modes, in-memory sessions) on `feat/agent-core` |
+| 2026-12-03 | Phase 2: `search`, `graphify_query`, OpenAI-compatible provider, context assembly, settings, path policy, disk sessions |
+| 2026-12-03 | Phase 3 start: `orca-agent` CLI (`agent-cli`) + Workbench **Orca Agent** secondary-side-bar panel (`agent_chat.rs`) |
+| 2026-12-03 | Phase 3: in-process `agent-core` in the IDE (no `orca-agent.exe` spawn); status-bar Ask + streaming panel |
+| 2026-12-03 | Chat composer is `InputId::AgentChat` in the right AuxiliaryBar only (removed QuickInput / middle-header ask) |
+| 2026-12-03 | Agent chat `@` mention popup: fuzzy file matches above the in-panel composer |
+| 2026-12-03 | Phase 4 start: `@file` mentions, inline edit command, `.orca/checkpoints` + restore picker |
+| 2026-12-04 | Real providers + Agent Settings panel: OpenAI / Anthropic / OpenCode / Ollama / custom; OS secret store for keys (A2/A10) |

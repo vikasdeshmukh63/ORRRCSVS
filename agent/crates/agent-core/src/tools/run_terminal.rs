@@ -1,0 +1,90 @@
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tokio::time::{Duration, timeout};
+
+use super::{Tool, ToolContext, ToolError, ToolOutcome};
+
+#[derive(Debug, Deserialize)]
+pub struct RunTerminalArgs {
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_timeout_ms() -> u64 {
+    30_000
+}
+
+pub struct RunTerminalTool;
+
+#[async_trait]
+impl Tool for RunTerminalTool {
+    fn name(&self) -> &str {
+        "run_terminal"
+    }
+
+    fn description(&self) -> &str {
+        "Run a shell command in the workspace (requires approval)."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "cwd": { "type": "string" },
+                "timeout_ms": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["command"],
+        })
+    }
+
+    async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
+        if !cx.terminal_approved {
+            return Err(ToolError::Message("terminal tool requires approval".into()));
+        }
+        let args: RunTerminalArgs = serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))?;
+        let cwd = match args.cwd.as_deref() {
+            Some(path) => cx.ensure_inside_workspace(std::path::Path::new(path))?,
+            None => cx.workspace_root.clone(),
+        };
+
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd");
+            command.arg("/C").arg(&args.command);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(&args.command);
+            command
+        };
+        command.current_dir(&cwd);
+
+        let output = timeout(Duration::from_millis(args.timeout_ms), command.output())
+            .await
+            .map_err(|_| ToolError::Message(format!("timed out after {} ms", args.timeout_ms)))?
+            .map_err(ToolError::from)?;
+
+        let mut body = String::new();
+        body.push_str(&String::from_utf8_lossy(&output.stdout));
+        if !output.stderr.is_empty() {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&String::from_utf8_lossy(&output.stderr));
+        }
+        let status = output.status.code().unwrap_or(-1);
+        if output.status.success() {
+            Ok(ToolOutcome::ok(body))
+        } else {
+            Ok(ToolOutcome::err(format!("exit {status}\n{body}")))
+        }
+    }
+}

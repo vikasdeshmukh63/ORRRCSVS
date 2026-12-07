@@ -854,18 +854,38 @@ impl Workbench {
                 let strokes = self.compact_density().then(|| self.part_top_border());
                 // editorDropTarget.ts: the empty part takes drops too.
                 // A locked lone group's toolbar pushes the full-height watermark box down by its height.
-                // editorgroupview.css: .watermark-container is min(320px, 100% - 48px) wide, the letterpress 24px
-                // above the shortcuts, which a group 478px tall or less hides with their gap.
+                // Orca logo + tips only when a folder is open and no file is open (not the empty window).
                 let toolbar = self.empty_group_toolbar(group, cx);
-                let shortcuts = (self.editor_groups.part_bounds.get().size.height > 478.).then(|| self.watermark_shortcuts(group, window, cx).unwrap_or_else(div));
-                let container = div().w_full().max_w(px(320.)).flex().flex_col().items_center().gap(px(24.)).child(self.watermark(256.)).children(shortcuts);
-                let watermark = div().absolute().left_0().right_0().h_full().top(px(if toolbar.is_some() { 35. } else { 0. })).px(px(24.)).flex().flex_col().items_center().justify_center().child(container);
+                let watermark = self.show_empty_folder_watermark().then(|| {
+                    let shortcuts = self.watermark_shortcuts(group, window, cx).unwrap_or_else(div);
+                    // Centered stack: logo then tips with a modest gap (no flex spacer pushing tips to the bottom).
+                    let stack = div()
+                        .w(px(280.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(28.))
+                        .child(div().flex_none().child(self.watermark(120.)))
+                        .child(div().flex_none().child(shortcuts));
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .top(px(if toolbar.is_some() { 35. } else { 0. }))
+                        .px(px(24.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .child(stack)
+                });
                 let empty = div()
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .child(watermark)
+                    .children(watermark)
                     .children(toolbar)
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)));
                 return card.flex().flex_col().child(self.group_drop_area(group, empty, cx)).children(strokes);
@@ -935,18 +955,39 @@ impl Workbench {
                 self.unfocused_code_editors_placed();
                 part
             }
-            // editorgroupview.css: the watermark box is 70px shorter than the group, below the toolbar, so it stays centered.
+            // Split empty group: same Orca stack as the lone empty part (folder open only).
             None => {
                 let group = self.editors.id;
+                let toolbar = self.empty_group_toolbar(group, cx);
+                let content = if self.show_empty_folder_watermark() {
+                    let shortcuts = self.watermark_shortcuts(group, window, cx).unwrap_or_else(div);
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .px(px(24.))
+                        .child(
+                            div()
+                                .w(px(280.))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(28.))
+                                .child(div().flex_none().child(self.watermark(120.)))
+                                .child(div().flex_none().child(shortcuts)),
+                        )
+                } else {
+                    div().size_full()
+                };
                 div()
                     .size_full()
                     .relative()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(self.watermark(200.))
-                    .children(self.empty_group_toolbar(group, cx))
+                    .child(content)
+                    .children(toolbar)
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)))
             }
         }

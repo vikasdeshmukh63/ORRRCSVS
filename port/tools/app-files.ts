@@ -1,10 +1,10 @@
-// The app folder of a packaged VSRustium, the same on every OS (port/tools/package-linux, port/tools/package-app):
-// package.json, the extension host bundle, the upstream media the workbench reads,
+// The app folder of a packaged VSRustium, the same on every OS (port/tools/package-linux, port/tools/package-app,
+// port/tools/package-windows): package.json, the extension host bundle, the upstream media the workbench reads,
 // the shipped built-in extensions (port/tools/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { inertPackages, shippedBuiltins } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
@@ -33,8 +33,14 @@ export async function buildProduct() {
 export async function copyAppFiles(app: string, extensionsDir: string, platform: string, arch: string) {
 	cpSync(join(vscodeSrc, 'package.json'), join(app, 'package.json'));
 	cpSync(join(root, 'out-exthost/bootstrap-exthost.js'), join(app, 'out-exthost/bootstrap-exthost.js'));
-	// The upstream files the workbench reads at runtime (accessibility_signals.rs, webview_panels.rs, update_title_bar.rs).
-	for (const entry of ['src/vs/platform/accessibilitySignal/browser/media', 'src/vs/workbench/contrib/webview/browser/pre', 'src/vs/workbench/browser/media/code-icon.svg']) {
+	// The upstream files the workbench reads at runtime (accessibility_signals.rs, webview_panels.rs, update_title_bar.rs,
+	// terminal shell-integration injection).
+	for (const entry of [
+		'src/vs/platform/accessibilitySignal/browser/media',
+		'src/vs/workbench/contrib/webview/browser/pre',
+		'src/vs/workbench/browser/media/code-icon.svg',
+		'src/vs/workbench/contrib/terminal/common/scripts',
+	]) {
 		cpSync(join(vscodeSrc, entry), join(app, entry), { recursive: true });
 	}
 
@@ -43,22 +49,35 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const copiedEntries = new Map<string, string>();
 	const visited = new Set<string>();
 	const copyPackage = (realPath: string) => {
+		// Windows realpathSync uses `\`; normalize so the .pnpm marker matches on every OS.
+		const normalized = realPath.replaceAll('\\', '/');
 		const marker = '/node_modules/.pnpm/';
-		const at = realPath.indexOf(marker);
+		const at = normalized.indexOf(marker);
 		if (at < 0) {
 			throw new Error(`not a pnpm package: ${realPath}`);
 		}
-		const entryId = realPath.slice(at + marker.length).split('/')[0];
+		const entryId = normalized.slice(at + marker.length).split('/')[0];
 		if (!copiedEntries.has(entryId)) {
-			const source = realPath.slice(0, at + marker.length) + entryId;
+			const source = normalized.slice(0, at + marker.length) + entryId;
 			copiedEntries.set(entryId, source);
 			// build/lib/copilot.ts: ripgrep-universal ships the target's binary only.
 			const otherPlatform = new RegExp(`/@vscode/ripgrep-universal/bin/(?!${platform}-${arch}(/|$))`);
 			// build/.moduleignore: of a native module's build only build/Release/*.node ships, not node-gyp's object files.
 			const gypIntermediates = /\/build\/Release\/(obj\.target|\.deps)(\/|$)/;
-			cpSync(source, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: source => !otherPlatform.test(source) && !gypIntermediates.test(source) });
+			const filter = (file: string) => {
+				const path = file.replaceAll('\\', '/');
+				return !otherPlatform.test(path) && !gypIntermediates.test(path);
+			};
+			const dest = join(app, 'node_modules/.pnpm', entryId);
+			// Windows without Developer Mode cannot recreate symlinks; copyTree also skips dangling links
+			// that `cpSync({ dereference: true })` would throw on.
+			if (process.platform === 'win32') {
+				copyTree(source, dest, filter);
+			} else {
+				cpSync(source, dest, { recursive: true, verbatimSymlinks: true, filter });
+			}
 		}
-		return join(app, 'node_modules/.pnpm', realPath.slice(at + marker.length));
+		return join(app, 'node_modules/.pnpm', normalized.slice(at + marker.length));
 	};
 	// Copies the dependencies of the package at `dir` (a real path) transitively; returns name -> copied path.
 	const copyDependencies = (dir: string, names: string[]) => {
@@ -84,7 +103,11 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const skipped = /(^|\/)(src|test|tests|node_modules|\.vscode)(\/|$)|\.(ts|map)$/;
 	for (const extension of shippedBuiltins(extensionsDir)) {
 		const target = join(app, 'extensions', basename(extension));
-		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
+		cpSync(extension, target, {
+			recursive: true,
+			...(process.platform === 'win32' ? { dereference: true } : {}),
+			filter: source => !skipped.test(relative(extension, source).replaceAll('\\', '/')),
+		});
 		const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
 		// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
 		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB).
@@ -126,8 +149,8 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	cpSync(join(root, 'LICENSE.txt'), join(app, 'LICENSE.txt'));
 
 	// A pnpm entry links its dev and peer dependencies too; the ones not copied would dangle.
-	const dangling = (await Bun.$`find ${app} -type l ${['!', '-exec', 'test', '-e', '{}', ';', '-print', '-delete']}`.text()).split('\n').filter(Boolean);
-	console.log(`removed ${dangling.length} links to packages that are not shipped`);
+	const dangling = removeDanglingLinks(app);
+	console.log(`removed ${dangling} links to packages that are not shipped`);
 	return copiedEntries;
 }
 
@@ -136,7 +159,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 // relative to the package. `nodeGypArgs` adds the target, e.g. ['--arch=x64']. A module the source builds nothing
 // for is deleted.
 export async function rebuildNativeModule(file: string, app: string, copiedEntries: Map<string, string>, nodeGypArgs: string[]) {
-	const [entryId, , ...rest] = relative(join(app, 'node_modules/.pnpm'), file).split('/');
+	const [entryId, , ...rest] = relative(join(app, 'node_modules/.pnpm'), file).replaceAll('\\', '/').split('/');
 	const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vsrustium-native-')));
 	const nodeModules = join(scratch, 'node_modules');
 	cpSync(join(copiedEntries.get(entryId)!, 'node_modules'), nodeModules, { recursive: true, dereference: true });
@@ -145,7 +168,8 @@ export async function rebuildNativeModule(file: string, app: string, copiedEntri
 		packageDir = dirname(packageDir);
 	}
 	const nodeGyp = await installNodeGyp();
-	await Bun.$`${nodeGyp} rebuild ${nodeGypArgs}`.cwd(packageDir).quiet();
+	const nodeGypCmd = process.platform === 'win32' && !nodeGyp.endsWith('.cmd') && existsSync(`${nodeGyp}.cmd`) ? `${nodeGyp}.cmd` : nodeGyp;
+	await Bun.$`${nodeGypCmd} rebuild ${nodeGypArgs}`.cwd(packageDir).quiet();
 	const built = join(nodeModules, ...rest);
 	// A binding.gyp with no sources on this OS (@vscode/fs-copyfile off macOS) builds nothing: the package does without.
 	if (existsSync(built)) {
@@ -214,5 +238,85 @@ function resolvePackage(name: string, from: string): string | undefined {
 
 function link(target: string, at: string) {
 	mkdirSync(dirname(at), { recursive: true });
+	// Windows: directory junctions need no symlink privilege and require an absolute target.
+	if (process.platform === 'win32') {
+		symlinkSync(resolve(target), at, 'junction');
+		return;
+	}
 	symlinkSync(relative(dirname(at), target), at);
+}
+
+// Recursive copy that follows directory/file links when the target exists and skips dangling ones.
+// Used on Windows where recreating pnpm's symlinks needs Developer Mode / elevation.
+function copyTree(src: string, dest: string, filter?: (path: string) => boolean) {
+	mkdirSync(dest, { recursive: true });
+	for (const name of readdirSync(src)) {
+		const from = join(src, name);
+		const to = join(dest, name);
+		if (filter && !filter(from)) {
+			continue;
+		}
+		let stat;
+		try {
+			stat = lstatSync(from);
+		} catch {
+			continue;
+		}
+		if (stat.isSymbolicLink()) {
+			let resolved: string;
+			try {
+				resolved = realpathSync(from);
+			} catch {
+				continue;
+			}
+			const targetStat = statSync(resolved);
+			if (targetStat.isDirectory()) {
+				copyTree(resolved, to, filter);
+			} else {
+				mkdirSync(dirname(to), { recursive: true });
+				cpSync(resolved, to);
+			}
+			continue;
+		}
+		if (stat.isDirectory()) {
+			copyTree(from, to, filter);
+			continue;
+		}
+		cpSync(from, to);
+	}
+}
+
+// Walk `root` and delete symbolic links whose targets are missing (portable stand-in for `find -type l ! -exec test -e`).
+function removeDanglingLinks(root: string): number {
+	let removed = 0;
+	const walk = (dir: string) => {
+		for (const name of readdirSync(dir)) {
+			const path = join(dir, name);
+			let stat;
+			try {
+				stat = lstatSync(path);
+			} catch {
+				continue;
+			}
+			if (stat.isSymbolicLink()) {
+				let ok = false;
+				try {
+					const target = readlinkSync(path);
+					ok = existsSync(isAbsolute(target) ? target : resolve(dir, target));
+				} catch {
+					ok = false;
+				}
+				if (!ok) {
+					rmSync(path, { force: true });
+					removed++;
+				}
+				continue;
+			}
+			if (stat.isDirectory()) {
+				walk(path);
+			}
+		}
+	};
+	walk(root);
+	return removed;
 }

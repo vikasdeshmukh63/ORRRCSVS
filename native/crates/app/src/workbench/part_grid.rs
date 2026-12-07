@@ -16,8 +16,6 @@ use super::part_view::CachedPart;
 use crate::commands::Outcome;
 use crate::split_view::SashState;
 
-/// The title bar height above the grid's middle row.
-const TITLE_BAR_HEIGHT: f32 = 35.;
 /// `workbench.sash.hoverDelay` and `workbench.sash.size` defaults.
 const SASH_HOVER_DELAY: f64 = 300.;
 const SASH_SIZE: f32 = 4.;
@@ -491,7 +489,9 @@ impl Workbench {
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
     pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
-        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - TITLE_BAR_HEIGHT - self.banner_height() - status_bar_height);
+        // Match the title bar part's own height (command center / Windows minimum), not a fixed 35:
+        // a mismatch lets the middle section run long and parts paint over each other.
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - self.title_bar_height(false) - self.banner_height() - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();
         if self.part_grid.grid.is_none() {
@@ -526,7 +526,9 @@ impl Workbench {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
             let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
-            section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
+            // Clip each card to its grid cell. Without this, Welcome/editor content (min-height footers)
+            // paints into the panel tab strip and looks like a broken overlapping layout.
+            section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).overflow_hidden().flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
         }
         let section = section
             .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))

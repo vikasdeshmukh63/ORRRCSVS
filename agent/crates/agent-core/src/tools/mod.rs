@@ -1,0 +1,157 @@
+//! Typed tools with JSON schemas for the provider and a shared execution context.
+
+mod apply_patch;
+mod echo;
+mod graphify_query;
+mod read_file;
+mod run_terminal;
+mod search;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::error::AgentError;
+use crate::mode::AgentMode;
+use crate::policy::PathPolicy;
+
+pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool};
+pub use echo::EchoTool;
+pub use graphify_query::{GraphifyQueryArgs, GraphifyQueryTool};
+pub use read_file::{ReadFileArgs, ReadFileTool};
+pub use run_terminal::{RunTerminalArgs, RunTerminalTool};
+pub use search::{SearchArgs, SearchTool};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ToolError {
+    #[error("{0}")]
+    Message(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl From<ToolError> for AgentError {
+    fn from(error: ToolError) -> Self {
+        AgentError::Tool { name: "tool".into(), message: error.to_string() }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolOutcome {
+    pub content: String,
+    pub is_error: bool,
+}
+
+impl ToolOutcome {
+    pub fn ok(content: impl Into<String>) -> Self {
+        Self { content: content.into(), is_error: false }
+    }
+
+    pub fn err(content: impl Into<String>) -> Self {
+        Self { content: content.into(), is_error: true }
+    }
+}
+
+/// Workspace-scoped context every tool receives.
+#[derive(Clone)]
+pub struct ToolContext {
+    pub workspace_root: PathBuf,
+    pub mode: AgentMode,
+    /// When false, `run_terminal` refuses to start (approval not granted).
+    pub terminal_approved: bool,
+    pub path_policy: PathPolicy,
+    /// When true, `apply_patch` snapshots the target file into `.orca/checkpoints` before writing.
+    pub auto_checkpoint: bool,
+}
+
+impl ToolContext {
+    pub fn new(workspace_root: impl Into<PathBuf>, mode: AgentMode) -> Self {
+        Self {
+            workspace_root: workspace_root.into(),
+            mode,
+            terminal_approved: false,
+            path_policy: PathPolicy::default(),
+            auto_checkpoint: true,
+        }
+    }
+
+    pub fn resolve(&self, relative: &Path) -> PathBuf {
+        if relative.is_absolute() {
+            relative.to_path_buf()
+        } else {
+            self.workspace_root.join(relative)
+        }
+    }
+
+    /// Reject paths that escape the workspace (soft-fork / C3 hygiene).
+    pub fn ensure_inside_workspace(&self, path: &Path) -> Result<PathBuf, ToolError> {
+        let resolved = self.resolve(path);
+        let root = self.workspace_root.canonicalize().unwrap_or_else(|_| self.workspace_root.clone());
+        let full = resolved.canonicalize().unwrap_or(resolved.clone());
+        if full.starts_with(&root) {
+            Ok(full)
+        } else {
+            Err(ToolError::Message(format!("path `{}` is outside the workspace", path.display())))
+        }
+    }
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
+    fn parameters_schema(&self) -> Value;
+
+    async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError>;
+
+    fn definition(&self) -> Value {
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": self.name(),
+                "description": self.description(),
+                "parameters": self.parameters_schema(),
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct ToolRegistry {
+    tools: HashMap<String, Arc<dyn Tool>>,
+}
+
+impl ToolRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, tool: Arc<dyn Tool>) {
+        self.tools.insert(tool.name().to_owned(), tool);
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).cloned()
+    }
+
+    pub fn definitions(&self) -> Vec<Value> {
+        let mut names: Vec<_> = self.tools.keys().cloned().collect();
+        names.sort();
+        names.into_iter().filter_map(|name| self.tools.get(&name).map(|tool| tool.definition())).collect()
+    }
+
+    /// Default MVP tool set including search and graphify_query.
+    pub fn mvp() -> Self {
+        let mut registry = Self::new();
+        registry.register(Arc::new(EchoTool));
+        registry.register(Arc::new(ReadFileTool));
+        registry.register(Arc::new(SearchTool));
+        registry.register(Arc::new(ApplyPatchTool));
+        registry.register(Arc::new(RunTerminalTool));
+        registry.register(Arc::new(GraphifyQueryTool));
+        registry
+    }
+}
