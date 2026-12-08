@@ -8,7 +8,7 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 
 **In-editor Graphify (C2 UI):** `native/crates/app/src/workbench/graphify.rs` — Explorer button + palette + folder-open offer call `graphify update` off the UI thread. Keep further agent-tool integration under `agent/`.
 
-## Crates (Agent OS Phases 1–4)
+## Crates (Agent OS Phases 1–5)
 
 | Crate | Path | Role |
 |---|---|---|
@@ -21,6 +21,8 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 | `agent-registry` | `agent/crates/agent-registry` | Agent registry (create/clone/start/stop/pause/resume/import/export), heartbeat monitor, `AgentCommunicator` A2A protocol (`send_message` / `delegate_task` / `request_approval`), and `AgentInboxWorker` consumers |
 | `agent-orch` | `agent/crates/agent-orch` | Legacy in-process `Supervisor` plus queue-driven `OrchestratorService` with Sequential / Parallel / Hierarchical / Dynamic / HITL strategies over persistent tasks + inboxes |
 | `agent-memory` | `agent/crates/agent-memory` | File-based project/user/task markdown memory plus SQLite `StructuredMemoryStore` covering all 6 ACL-scoped layers (user/project/agent/conversation/task/workflow) |
+| `agent-computer` | `agent/crates/agent-computer` | Safe Computer Use client: four safety modes, Observe→Authorize→Act→Verify loop, emergency stop, action log, JSON-Lines sidecar client (`#![forbid(unsafe_code)]`) |
+| `agent-computerd` | `agent/crates/agent-computerd` | Out-of-process `orca-computerd` daemon: mock + Windows Win32 (`EnumWindows`/`SendInput`) adapters, macOS/Linux scaffolds; all OS FFI isolated here |
 
 Build/test from the overlay workspace:
 
