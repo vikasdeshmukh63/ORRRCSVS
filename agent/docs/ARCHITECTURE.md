@@ -30,14 +30,16 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 | `agent-recovery` | `agent/crates/agent-recovery` | 7-step startup crash recovery (storage → outbox → message leases → sessions/agents → task leases → tool classification → workflow resume); two-phase tool intent log; non-idempotent `ambiguous_crash` HITL guard |
 | `agent-approval` | `agent/crates/agent-approval` | Durable HITL approvals (`approve_once` / `approve_for_task` / `deny` / `cancel_task`) plus deterministic `PolicyEngine` (workspace bounds, git push, desktop, payment, egress) |
 | `agent-command-center` | `agent/crates/agent-command-center` | 8-section Command Center view-models (Dashboard, Agents, Messages, Queues, Workflows, Computer, Tasks, Executions), workflow graph inspector, secret scrubbing, threat/perf gates for GPUI binding |
+| `agent-runtime` | `agent/crates/agent-runtime` | Production host: startup recovery, durable workers, `AgentLoopInboxHandler`, intent-logged tools, ApprovalBridge, TraceBridge; CLI `--agent-os`; IDE opt-in `ORR_AGENT_OS` (see [`runtime-integration.md`](runtime-integration.md)) |
 
 Build/test from the overlay workspace:
 
 ```bash
 cd agent && cargo test -p agent-core
+cd agent && cargo test -p agent-runtime
 ```
 
-Do **not** add `agent-core` to the root `native/` workspace yet; that stays a deliberate later hook.
+`native/crates/app` already depends on `agent-core` / `agent-runtime` via soft-fork path deps; keep additional hooks thin.
 
 ### Loop shape & Centralized Runtime (Phase 3)
 
@@ -108,6 +110,7 @@ Write paths are resolved without touching the disk and must stay inside the work
 | Piece | Path | Role |
 |---|---|---|
 | Orca Agent view | `native/crates/app/src/workbench/agent_chat.rs` | Secondary side bar multi-turn chat, `/slash` commands, image attachments, expandable tool inspector, and background task runner; **links `agent-core` in-process** |
+| Orca character | `native/crates/app/src/workbench/agent_orca.rs` + `assets/orca/*.gif` | State-driven GIF companion (`OrcaCharacterStateManager`) mapped from `AgentRunState` / tool / approval events; does not control execution |
 | Agents sidebar & Command Center | `workbench/agent_command_center.rs` | Left Activity Bar `Agents` container (`History` + `Library`) and Center Editor Tab `Agent Command Center` (`orca-agent-center` scheme) |
 | Agent settings | `workbench/agent_settings.rs` + `agent_secrets.rs` | Provider / model / base URL panel; keys in OS secret store (`orca.agent` style accounts) |
 | `orca-agent` | `agent/crates/agent-cli` | Optional CLI / REPL for harness testing outside the IDE |

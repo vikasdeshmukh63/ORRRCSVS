@@ -35,9 +35,20 @@ pub fn has(provider_id: &str) -> bool {
     get(provider_id).is_some()
 }
 
-/// Resolve the API key for a turn: stored secret, else `ORR_AGENT_API_KEY` / settings env name.
+/// Resolve the API key for a turn: stored secret, else settings env name, else provider-native env.
 pub fn resolve_api_key(provider_id: &str, env_name: &str) -> Option<String> {
-    get(provider_id).or_else(|| std::env::var(env_name).ok().filter(|value| !value.is_empty()))
+    get(provider_id)
+        .or_else(|| std::env::var(env_name).ok().filter(|value| !value.is_empty()))
+        .or_else(|| {
+            // NVIDIA NIM keys are commonly exported as NVIDIA_API_KEY.
+            if provider_id.eq_ignore_ascii_case("nvidia") && env_name != "NVIDIA_API_KEY" {
+                std::env::var("NVIDIA_API_KEY")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+            } else {
+                None
+            }
+        })
 }
 
 #[cfg(all(target_os = "windows", not(test)))]

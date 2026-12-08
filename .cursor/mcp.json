@@ -1,0 +1,14 @@
+
+{
+    "mcpServers": {
+      "blender": {
+        "command": "cmd",
+        "args": [
+          "/c",
+          "uvx",
+          "mcp-for-blender"
+        ]
+      }
+    }
+  }
+  

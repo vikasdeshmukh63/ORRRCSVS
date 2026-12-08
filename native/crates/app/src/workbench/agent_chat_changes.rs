@@ -415,15 +415,37 @@ impl Workbench {
         if let Some(pause) = &self.agent_chat.pause {
             pause.resume();
         }
-        if let Some(cancel) = &self.agent_chat.cancel {
+        // Signal the worker, then drop the UI handles immediately so Stop feels instant.
+        if let Some(cancel) = self.agent_chat.cancel.take() {
             let _ = cancel.send(true);
-            self.agent_chat.status = "Stopping…".into();
-            self.agent_chat.run_state = agent_core::AgentRunState::Cancelled;
         }
+        self.agent_chat.pause = None;
+        super::agent_chat::force_agent_stopped(self);
         // A pending question would hold the loop; answering it lets the run end.
         if let Some(pending) = self.agent_chat.pending_approval.take() {
             pending.resolve(Decision::Deny);
         }
+        self.flush_streaming_assistant();
+        let already_noted = self
+            .agent_chat
+            .lines
+            .iter()
+            .rev()
+            .take(3)
+            .any(|line| line.role.as_ref() == "system" && line.text.as_ref().contains("Stopped"));
+        if !already_noted {
+            self.agent_chat.lines.push(super::agent_chat::ChatLine {
+                role: "system".into(),
+                text: "Stopped. Changes made so far are kept; review them below.".into(),
+                ..Default::default()
+            });
+        }
+        self.agent_chat.status = "Stopped".into();
+        self.agent_chat.run_state = agent_core::AgentRunState::Cancelled;
+        self.agent_chat.orca.on_paused();
+        let orca_gen = self.agent_chat.orca.generation();
+        self.schedule_orca_settle(orca_gen, std::time::Duration::from_millis(1600), cx);
+        self.scroll_agent_chat_to_bottom();
         cx.notify();
     }
 
@@ -433,10 +455,12 @@ impl Workbench {
                 pause.resume();
                 self.agent_chat.run_state = agent_core::AgentRunState::Thinking;
                 self.agent_chat.status = "Resuming…".into();
+                self.agent_chat.orca.on_resumed();
             } else {
                 pause.pause();
                 self.agent_chat.run_state = agent_core::AgentRunState::Paused;
                 self.agent_chat.status = "Paused".into();
+                self.agent_chat.orca.on_paused();
             }
             cx.notify();
         }

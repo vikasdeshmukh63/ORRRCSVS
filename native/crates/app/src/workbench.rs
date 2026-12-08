@@ -87,6 +87,7 @@ mod agent_chat_md;
 mod agent_chat_usage;
 mod agent_command_center;
 mod agent_editor;
+mod agent_orca;
 mod agent_secrets;
 mod agent_settings;
 pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;

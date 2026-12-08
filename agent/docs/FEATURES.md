@@ -17,7 +17,7 @@ Build these first. Without them there is no real agent.
 | ID | Feature | Description | Status |
 |---|---|---|---|
 | A1 | Agent loop | Centralized 11-state `AgentRunState` machine (`ExecutionId`), `PauseController` (pause/resume), per-tool timeouts, JSONL `TraceStore`, `UsageMetrics` cost ledger, and self-healing Post-Edit Verification Gate | done |
-| A2 | Provider layer | True HTTP SSE byte-stream chunking (`SseDecoder` + `OpenAiStreamAssembler` / `AnthropicStreamAssembler` + JSON fallback), transient HTTP backoff retries, `FallbackProvider` failover, and 8 providers (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `Ollama`, `vLLM`, `OpenCode`, `Custom`) | done |
+| A2 | Provider layer | True HTTP SSE byte-stream chunking (`SseDecoder` + `OpenAiStreamAssembler` / `AnthropicStreamAssembler` + JSON fallback), transient HTTP backoff retries, `FallbackProvider` failover, and 9 providers (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `NVIDIA NIM`, `Ollama`, `vLLM`, `OpenCode`, `Custom`) | done |
 | A3 | Tool runtime | Typed tools with per-tool timeouts, permissions, streaming progress, structured errors. Cursor's agent tool set + code intelligence (`read_diagnostics` via live `IdeHostBridge`, `find_symbol`, `find_references`, `analyze_imports`) + `git_write` (approval-gated `add`/`commit`/`checkout`/`switch`/`branch`/`stash`/`restore`, destructive flags refused); per-mode tool lists | done |
 | A4 | Context assembly | Priority-scored `ContextAssembler` (System/Mode -> Active File & Selection -> Live IDE Diagnostics & Terminal Tail -> Git snapshot -> `.cursor/rules/*.mdc` glob-scoped & `alwaysApply` rules + `@file` mentions) + automatic context-window compaction (`> 85%` window) | done |
 | A5 | Chat panel UI | Secondary side bar **Orca Agent** + Left Activity Bar **Agents** (`History` & `Library`) + Center **Agent Command Center** tab (`orca-agent-center`); in-panel `InputBox` composer (`@file`, `/slash` commands, image attachments, `Plan -> Agent` one-click approval); streaming tokens, expandable tool traces, and diff cards | done |
@@ -68,6 +68,7 @@ Differentiate on Rust/GPUI, soft-fork hygiene, and local-first defaults—not on
 | C8 | Built-in bench / test gates | Can run `port/tools/cargo-test` / pixel checks; refuse “done” until green when asked | todo |
 | C9 | Import from Cursor / VS Code | Extend settings import to rules, MCP configs, ignore patterns | todo |
 | C10 | Agent-as-crate | Open harness others can embed; optional cloud later | todo |
+| C11 | Agent OS runtime host | `agent-runtime` boots recovery, durable inbox workers, real AgentLoop, verified tools, approvals, traces; CLI `--agent-os`; IDE opt-in via `ORR_AGENT_OS` | done |
 
 ---
 
@@ -190,3 +191,6 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 | 2026-12-08 | Autonomous Agent OS Phase 7 (`agent-workflow`, `agent-scheduler`): durable versioned DAG workflows with node-level checkpoint/replay, HumanApproval parking, branch-aware completion; cron/interval/once scheduler with missed-run and concurrency policies |
 | 2026-12-08 | Autonomous Agent OS Phase 8 (`agent-recovery`): ordered 7-step startup recovery across storage/outbox/queues/sessions/tasks/tools/workflows; two-phase `tool_executions` intent log; non-idempotent incomplete tools → `ambiguous_crash` + task `WaitingForApproval` (never auto-replay) |
 | 2026-12-08 | Autonomous Agent OS Phase 9–10 (`agent-approval`, `agent-command-center`): durable HITL policy/approvals; 8-section Command Center snapshots + workflow inspector with secret scrubbing and threat/perf row-budget gates (GPUI thin bind deferred under soft-fork boundary) |
+| 2026-12-08 | Runtime Integration (`agent-runtime`): production host wiring Phases 1–10 into live AgentLoop — startup recovery, durable workers, intent-logged terminal/browser/computer tools, ApprovalBridge, TraceBridge, CLI `--agent-os`, IDE `ORR_AGENT_OS` opt-in; acceptance E2E with restart recovery |
+| 2026-12-08 | Provider catalog: NVIDIA NIM (`https://integrate.api.nvidia.com/v1`, `NVIDIA_API_KEY`) as OpenAI-compatible provider with Nemotron / Llama presets |
+| 2026-12-08 | Orca character companion (A5): seven original GIF loops under `assets/orca/` driven by `OrcaCharacterStateManager` from AgentLoop `StateChanged` / tool / approval / pause events; chat header + empty-state greeting + compact reply avatar + multi-agent activity cards; reduced-motion still frames |

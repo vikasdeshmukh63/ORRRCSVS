@@ -188,8 +188,7 @@ impl Workbench {
             return Some(typed.to_owned());
         }
         let provider = self.agent_chat.settings.provider;
-        let home = /* path unused for env name */ AgentSettings::default().api_key_env;
-        agent_secrets::resolve_api_key(provider.id(), &home)
+        agent_secrets::resolve_api_key(provider.id(), provider.default_api_key_env())
     }
 
     /// Check connection and fetch models for the selected provider (off the UI thread).
@@ -307,6 +306,7 @@ impl Workbench {
         if settings.api_base_url.trim().is_empty() {
             settings.api_base_url = form.provider.default_base_url().into();
         }
+        settings.api_key_env = form.provider.default_api_key_env().into();
         settings.use_mock = form.use_mock;
 
         let key = form.api_key.value.trim().to_owned();

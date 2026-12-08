@@ -110,6 +110,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-approval"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-browser"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-bus"
+version = "0.1.0"
+dependencies = [
+ "agent-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "agent-command-center"
+version = "0.1.0"
+dependencies = [
+ "agent-approval",
+ "agent-bus",
+ "agent-queue",
+ "agent-recovery",
+ "agent-registry",
+ "agent-storage",
+ "agent-tasks",
+ "agent-workflow",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-computer"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "agent-core"
 version = "0.1.0"
 dependencies = [
@@ -145,10 +217,166 @@ name = "agent-memory"
 version = "0.1.0"
 dependencies = [
  "agent-core",
+ "agent-storage",
  "async-trait",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "agent-orch"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-core",
+ "agent-queue",
+ "agent-registry",
+ "agent-storage",
+ "agent-tasks",
+ "async-trait",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-queue"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-storage",
+ "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-recovery"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-queue",
+ "agent-registry",
+ "agent-storage",
+ "agent-tasks",
+ "agent-workflow",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-registry"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-queue",
+ "agent-storage",
+ "agent-tasks",
+ "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-runtime"
+version = "0.1.0"
+dependencies = [
+ "agent-approval",
+ "agent-browser",
+ "agent-bus",
+ "agent-command-center",
+ "agent-computer",
+ "agent-core",
+ "agent-orch",
+ "agent-queue",
+ "agent-recovery",
+ "agent-registry",
+ "agent-storage",
+ "agent-tasks",
+ "agent-terminal",
+ "agent-workflow",
+ "async-trait",
+ "futures",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-storage"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-tasks"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-storage",
+ "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-terminal"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-workflow"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-storage",
+ "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -245,9 +473,12 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "agent-approval",
  "agent-core",
  "agent-mcp",
  "agent-memory",
+ "agent-orch",
+ "agent-runtime",
  "anyhow",
  "ashpd",
  "async-openssl",

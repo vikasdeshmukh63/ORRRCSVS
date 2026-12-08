@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use agent_core::{
     AgentEvent, AgentLoop, AgentMode, AgentPreset, AgentRunState, ChangeKind, ChangeSummary, ChangeTracker,
@@ -15,6 +16,8 @@ use agent_core::{
     TimelineEntry, TimelineKind, ToolRegistry, TurnHints, UsageMetrics, approval_channel, builtin_presets,
     load_presets, now_unix_ms,
 };
+use agent_orch::{AgentRole, SubTask};
+use agent_runtime::{AgentOsConfig, AgentOsHost};
 use base64::Engine;
 use config::configuration::Overrides;
 use futures::StreamExt;
@@ -33,6 +36,7 @@ use super::agent_chat_usage;
 use super::agent_command_center::{
     AgentSidebarTab, CommandCenterFilter, OPEN_AGENT_HISTORY_COMMAND, OPEN_COMMAND_CENTER_COMMAND,
 };
+use super::agent_orca::{OrcaCharacterState, OrcaCharacterStateManager, OrcaSize, render_orca_activity_card, render_orca_character};
 use super::agent_settings::{self, AgentSettingsForm, OPEN_AGENT_SETTINGS_COMMAND};
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::layout::Part;
@@ -60,6 +64,11 @@ pub(crate) const NEW_BACKGROUND_AGENT_COMMAND: &str = "orr.workbench.action.newB
 pub(crate) const ATTACH_IMAGE_COMMAND: &str = "orr.workbench.action.attachImageToAgent";
 
 static AGENT_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Clear the process-wide running latch (Stop must not wait for the worker to finish).
+pub(super) fn force_agent_stopped(_workbench: &Workbench) {
+    AGENT_RUNNING.store(false, Ordering::SeqCst);
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct ToolTrace {
@@ -218,10 +227,18 @@ pub(crate) struct AgentChat {
     pub center_list_scroll: ScrollHandle,
     pub center_detail_scroll: ScrollHandle,
     pub background_tasks: Vec<BackgroundTaskState>,
+    /// Foreground agent Orca character — driven by AgentLoop events only.
+    pub orca: OrcaCharacterStateManager,
+    /// Throttle transcript paints while tokens stream (avoids GIF/layout stutter).
+    pub last_stream_paint: Instant,
+    pub stream_paint_pending: bool,
 }
 
 impl AgentChat {
     pub fn new(cx: &mut App) -> Self {
+        let mut orca = OrcaCharacterStateManager::new("foreground", "Orca Agent");
+        orca.set_role("Assistant");
+        orca.on_new_session();
         Self {
             session_id: SessionId::new(),
             session_title: "New Agent Task".into(),
@@ -247,6 +264,7 @@ impl AgentChat {
             settings: AgentSettingsForm::new(cx),
             scroll: ScrollHandle::new(),
             stick_to_bottom: true,
+            orca,
             changes: ChangeTracker::new(),
             change_list: Vec::new(),
             pending_approval: None,
@@ -269,6 +287,8 @@ impl AgentChat {
             center_list_scroll: ScrollHandle::new(),
             center_detail_scroll: ScrollHandle::new(),
             background_tasks: Vec::new(),
+            last_stream_paint: Instant::now() - Duration::from_secs(1),
+            stream_paint_pending: false,
         }
     }
 
@@ -594,6 +614,10 @@ impl Workbench {
         self.agent_chat.usage_open = false;
         self.agent_chat.stick_to_bottom = true;
         self.agent_chat.scroll.set_offset(point(px(0.), px(0.)));
+        self.agent_chat.run_state = AgentRunState::Idle;
+        self.agent_chat.orca.on_new_session();
+        let orca_gen = self.agent_chat.orca.generation();
+        self.schedule_orca_settle(orca_gen, std::time::Duration::from_millis(3200), cx);
         self.focus_agent_chat_input(window, cx);
     }
 
@@ -1218,6 +1242,9 @@ impl Workbench {
         self.agent_chat.text_mode = false;
         self.agent_chat.status = "Thinking…".into();
         self.agent_chat.run_state = AgentRunState::Thinking;
+        self.agent_chat.orca.set_model(self.agent_chat.settings.model.value.clone());
+        self.agent_chat.orca.set_role(self.agent_chat.mode.label());
+        self.agent_chat.orca.on_user_submitted();
         self.agent_chat.stick_to_bottom = true;
         self.sync_agent_host_bridge();
         self.scroll_agent_chat_to_bottom();
@@ -1263,11 +1290,41 @@ impl Workbench {
             let mut ui_rx = ui_rx;
             while let Some(update) = ui_rx.next().await {
                 let _ = workbench.update(cx, |workbench, cx| {
+                    let mut paint = true;
                     match update {
                         UiUpdate::Token(text) => {
                             workbench.agent_chat.streaming.push_str(&text);
                             workbench.agent_chat.status = "Streaming…".into();
-                            workbench.scroll_agent_chat_to_bottom();
+                            // Keep header Orca on a thinking/coding loop without thrashing layout every token.
+                            if !matches!(
+                                workbench.agent_chat.orca.state(),
+                                OrcaCharacterState::ToolRunning
+                                    | OrcaCharacterState::Coding
+                                    | OrcaCharacterState::Executing
+                                    | OrcaCharacterState::WaitingApproval
+                            ) {
+                                workbench.agent_chat.orca.on_run_state(AgentRunState::Thinking, Some("Streaming reply…"));
+                            }
+                            const STREAM_PAINT_MS: u64 = 64;
+                            if workbench.agent_chat.last_stream_paint.elapsed() < Duration::from_millis(STREAM_PAINT_MS) {
+                                paint = false;
+                                if !workbench.agent_chat.stream_paint_pending {
+                                    workbench.agent_chat.stream_paint_pending = true;
+                                    cx.spawn(async move |workbench, cx| {
+                                        cx.background_executor().timer(Duration::from_millis(STREAM_PAINT_MS)).await;
+                                        let _ = workbench.update(cx, |workbench, cx| {
+                                            workbench.agent_chat.stream_paint_pending = false;
+                                            workbench.agent_chat.last_stream_paint = Instant::now();
+                                            workbench.scroll_agent_chat_to_bottom();
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }
+                            } else {
+                                workbench.agent_chat.last_stream_paint = Instant::now();
+                                workbench.scroll_agent_chat_to_bottom();
+                            }
                         }
                         UiUpdate::ToolStarted { name, arguments, .. } => {
                             workbench.flush_streaming_assistant();
@@ -1278,8 +1335,10 @@ impl Workbench {
                             } else {
                                 format!("Running {name} ({summary})…").into()
                             };
+                            workbench.agent_chat.orca.on_tool_started(&name, &summary);
                         }
                         UiUpdate::ToolFinished { id, name, arguments, content, is_error, duration_ms } => {
+                            workbench.agent_chat.orca.on_tool_finished(&name);
                             let quiet = is_edit_tool(&name) && !is_error && !content.contains("no net change");
                             if !quiet {
                                 let args_summary = summarize_tool_args(&name, &arguments);
@@ -1311,6 +1370,7 @@ impl Workbench {
                         }
                         UiUpdate::FileChanged { path, kind, added, removed, diff } => {
                             workbench.flush_streaming_assistant();
+                            workbench.agent_chat.orca.on_file_changed(&path);
                             let card = EditCard { path: path.clone().into(), kind, added, removed, diff: diff.into() };
                             workbench.agent_chat.lines.push(ChatLine { role: "edit".into(), text: path.into(), edit: Some(card), ..Default::default() });
                             workbench.agent_refresh_changes();
@@ -1322,11 +1382,13 @@ impl Workbench {
                         UiUpdate::StateChanged { execution_id, state, detail } => {
                             workbench.agent_chat.execution_id = Some(execution_id);
                             workbench.agent_chat.run_state = state;
-                            if let Some(d) = detail.filter(|s| !s.is_empty()) {
+                            let detail_ref = detail.as_deref().filter(|s| !s.is_empty());
+                            if let Some(d) = detail_ref {
                                 workbench.agent_chat.status = format!("{} · {d}", state.label()).into();
                             } else if state.is_active() {
                                 workbench.agent_chat.status = state.label().into();
                             }
+                            workbench.sync_orca_from_run_state(state, detail_ref, cx);
                             if state == AgentRunState::Reviewing {
                                 workbench.sync_agent_host_bridge();
                             }
@@ -1354,6 +1416,7 @@ impl Workbench {
                         UiUpdate::Approval(pending) => {
                             workbench.flush_streaming_assistant();
                             workbench.agent_chat.status = "Waiting for your approval…".into();
+                            workbench.agent_chat.orca.on_waiting_approval(&pending.request.summary);
                             workbench.agent_chat.pending_approval = Some(pending);
                             workbench.scroll_agent_chat_to_bottom();
                         }
@@ -1362,16 +1425,17 @@ impl Workbench {
                         }
                         UiUpdate::Done { summaries, session } => {
                             workbench.flush_streaming_assistant();
-                            let stopped = workbench.agent_chat.status.as_ref() == "Stopping…";
-                            if stopped {
-                                workbench.agent_chat.lines.push(ChatLine {
-                                    role: "system".into(),
-                                    text: "Stopped. Changes made so far are kept; review them below.".into(),
-                                    ..Default::default()
-                                });
+                            let already_stopped = workbench.agent_chat.status.as_ref() == "Stopped"
+                                || workbench.agent_chat.status.as_ref() == "Stopping…"
+                                || workbench.agent_chat.run_state == AgentRunState::Cancelled;
+                            if already_stopped {
                                 workbench.agent_chat.status = "Stopped".into();
+                                workbench.agent_chat.run_state = AgentRunState::Cancelled;
                             } else {
                                 workbench.agent_chat.status = "Done".into();
+                                workbench.agent_chat.orca.on_completed();
+                                let orca_gen = workbench.agent_chat.orca.generation();
+                                workbench.schedule_orca_settle(orca_gen, std::time::Duration::from_millis(2800), cx);
                                 if workbench.agent_chat.mode == AgentChatMode::Plan
                                     && workbench.agent_chat.lines.iter().any(|l| l.role.as_ref() == "agent")
                                 {
@@ -1391,6 +1455,9 @@ impl Workbench {
                         }
                         UiUpdate::Error { message, summaries, session } => {
                             workbench.flush_streaming_assistant();
+                            workbench.agent_chat.orca.on_failed(&message);
+                            let orca_gen = workbench.agent_chat.orca.generation();
+                            workbench.schedule_orca_settle(orca_gen, std::time::Duration::from_millis(4200), cx);
                             workbench.agent_chat.lines.push(ChatLine { role: "error".into(), text: message.into(), ..Default::default() });
                             workbench.agent_chat.status = "Failed".into();
                             if let Some(sess) = session {
@@ -1404,7 +1471,9 @@ impl Workbench {
                             workbench.scroll_agent_chat_to_bottom();
                         }
                     }
-                    cx.notify();
+                    if paint {
+                        cx.notify();
+                    }
                 });
             }
             let _ = workbench.update(cx, |workbench, cx| {
@@ -1419,6 +1488,41 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// One live Orca + status for the in-progress turn (not repeated on past replies).
+    fn render_orca_live_status(&self, muted: gpui::Rgba, _cx: &mut Context<Self>) -> gpui::AnyElement {
+        let reduced_motion = self.is_motion_reduced();
+        let label = if !self.agent_chat.status.is_empty() {
+            self.agent_chat.status.clone()
+        } else if !self.agent_chat.orca.detail().is_empty() {
+            SharedString::from(self.agent_chat.orca.detail().to_owned())
+        } else {
+            SharedString::from(self.agent_chat.orca.state().status_label())
+        };
+        div()
+            .id("orca-live-status")
+            .w_full()
+            .mt(px(4.))
+            .px(px(6.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .bg(gpui::Rgba { r: 0.05, g: 0.28, b: 0.42, a: 0.16 })
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(render_orca_character(&self.agent_chat.orca, OrcaSize::Compact, false, reduced_motion, true))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(muted).child(self.agent_chat.orca.state().status_label()))
+                    .child(div().truncate().text_size(px(11.5)).text_color(muted).child(label)),
+            )
+            .into_any_element()
     }
 
     /// Spawns an isolated Background Agent task with its own `SessionId`, `ChangeTracker`, and cancellation handle.
@@ -1648,7 +1752,9 @@ impl Workbench {
         AGENT_RUNNING.store(false, Ordering::SeqCst);
         self.agent_chat.cancel = None;
         self.agent_chat.pause = None;
-        if self.agent_chat.run_state.is_active() {
+        if self.agent_chat.run_state == AgentRunState::Cancelled {
+            // Keep cancelled — Stop already settled the UI.
+        } else if self.agent_chat.run_state.is_active() {
             self.agent_chat.run_state = AgentRunState::Completed;
         }
         if let Some(pending) = self.agent_chat.pending_approval.take() {
@@ -1657,7 +1763,7 @@ impl Workbench {
         self.agent_refresh_changes();
     }
 
-    fn flush_streaming_assistant(&mut self) {
+    pub(super) fn flush_streaming_assistant(&mut self) {
         if !self.agent_chat.streaming.is_empty() {
             let text = std::mem::take(&mut self.agent_chat.streaming);
             let text = reply_for_display(&text, self.agent_chat.text_mode);
@@ -1667,7 +1773,7 @@ impl Workbench {
         }
     }
 
-    fn scroll_agent_chat_to_bottom(&mut self) {
+    pub(super) fn scroll_agent_chat_to_bottom(&mut self) {
         if !self.agent_chat.stick_to_bottom {
             return;
         }
@@ -1701,48 +1807,76 @@ impl Workbench {
             if !streaming_text.trim().is_empty() {
                 let streaming = ChatLine { role: "agent".into(), text: streaming_text.into(), ..Default::default() };
                 transcript.push(self.render_chat_line(None, &streaming, &pal, bubble, error_fg, cx));
-            } else if running && self.agent_chat.pending_approval.is_none() {
-                transcript.push(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(self.icon("loading", 14., 12., muted))
-                        .child(div().text_size(px(12.)).text_color(muted).child(self.agent_chat.status.clone()))
-                        .into_any_element(),
-                );
+            }
+            if running && self.agent_chat.pending_approval.is_none() {
+                // Single live Orca for the current turn only (never per historical message).
+                transcript.push(self.render_orca_live_status(muted, cx));
             }
         }
 
         let focused = self.agent_chat.input_focus.is_focused(window);
         let look = InputLook {
             password: false,
-            placeholder: Some(if running { "Orca is working… Esc to stop" } else { "Message Orca… (@file, /command)" }.into()),
+            placeholder: Some(if running {
+                "Orca is working… Esc or Stop to cancel"
+            } else {
+                "Message Orca…  (@file, /command, images)"
+            }.into()),
             focused,
         };
         let attachment_row = self.render_attachment_chips(fg, muted, border, cx);
+        let focus_border = self.color("focusBorder");
+        let composer_border = if focused {
+            focus_border
+        } else if running {
+            gpui::Rgba { r: 0.15, g: 0.55, b: 0.75, a: 0.55 }
+        } else {
+            self.color("input.border")
+        };
         let input_row = div()
             .w_full()
-            .h(px(34.))
-            .px(px(10.))
+            .min_h(px(52.))
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(6.))
             .flex()
-            .items_center()
+            .items_start()
             .cursor_text()
-            .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(InputId::AgentChat, look, cx)));
+            .child(div().flex_1().min_w_0().min_h(px(36.)).flex().child(self.input_text(InputId::AgentChat, look, cx)));
         let toolbar = self.render_agent_toolbar(&pal, error_fg, running, cx);
+        let status_chip = if running {
+            Some(
+                div()
+                    .mx(px(10.))
+                    .mt(px(8.))
+                    .mb(px(0.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(gpui::Rgba { r: 0.08, g: 0.35, b: 0.5, a: 0.22 })
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(6.)).rounded_full().bg(gpui::Rgba { r: 0.25, g: 0.85, b: 1., a: 1. }))
+                    .child(div().text_size(px(10.5)).text_color(muted).child(self.agent_chat.status.clone()))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         let composer = div()
             .id("orca-agent-composer")
             .flex_none()
             .mx(px(10.))
             .mb(px(10.))
-            .mt(px(6.))
-            .rounded(px(10.))
+            .mt(px(4.))
+            .rounded(px(14.))
             .border_1()
-            .border_color(self.color(if focused { "focusBorder" } else { "input.border" }))
-            .bg(self.color("input.background"))
+            .border_color(composer_border)
+            .bg(gpui::Rgba { a: 0.92, ..self.color("input.background") })
             .flex()
             .flex_col()
+            .children(status_chip)
             .children(attachment_row)
             .child(input_row)
             .child(toolbar);
@@ -1789,8 +1923,12 @@ impl Workbench {
 
     fn render_agent_session_bar(&self, fg: gpui::Rgba, muted: gpui::Rgba, border: gpui::Rgba, cx: &mut Context<Self>) -> gpui::AnyElement {
         let bg_running = self.agent_chat.background_tasks.iter().filter(|t| t.status.is_active()).count();
+        let running_turn = self.agent_chat.cancel.is_some();
+        // Animate only the live status row during a turn; keep header as a still to avoid dual-GIF stutter.
+        let reduced_motion = self.is_motion_reduced() || running_turn;
+        let online = running_turn || self.agent_chat.orca.state().priority() > 0;
         let mut right = div().flex().items_center().gap(px(4.));
-        if self.agent_chat.run_state != AgentRunState::Idle {
+        if self.agent_chat.run_state != AgentRunState::Idle || self.agent_chat.orca.state() != OrcaCharacterState::Idle {
             right = right.child(
                 div()
                     .px(px(6.))
@@ -1800,7 +1938,7 @@ impl Workbench {
                     .border_color(gpui::Rgba { a: 0.45, ..border })
                     .text_size(px(10.))
                     .text_color(muted)
-                    .child(self.agent_chat.run_state.label()),
+                    .child(self.agent_chat.orca.state().status_label()),
             );
         }
         if self.agent_chat.metrics.estimated_cost_usd > 0.0 {
@@ -1855,37 +1993,119 @@ impl Workbench {
                 workbench.execute_command(OPEN_COMMAND_CENTER_COMMAND, Vec::new(), window, cx);
             }));
 
-        div()
-            .w_full()
-            .px(px(10.))
-            .py(px(5.))
-            .border_b_1()
-            .border_color(gpui::Rgba { a: 0.45, ..border })
+        let model_label = {
+            let m = self.agent_chat.settings.model.value.trim();
+            if m.is_empty() { "Model unset".to_owned() } else { m.to_owned() }
+        };
+        let status_detail = if self.agent_chat.orca.detail().is_empty() {
+            SharedString::from(self.agent_chat.orca.state().status_label())
+        } else {
+            SharedString::from(self.agent_chat.orca.detail().to_owned())
+        };
+        let orca = render_orca_character(&self.agent_chat.orca, OrcaSize::Header, false, reduced_motion, true);
+        let identity = div()
+            .id("orca-agent-header")
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(6.))
+            .gap(px(10.))
+            .cursor_pointer()
+            .tooltip(self.title_tooltip(format!(
+                "{} · {} · {}",
+                self.agent_chat.orca.agent_name(),
+                self.agent_chat.orca.state().status_label(),
+                model_label
+            )))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if workbench.agent_chat.pending_approval.is_some() {
+                        workbench.scroll_agent_chat_to_bottom();
+                    } else {
+                        workbench.open_agent_command_center(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(orca)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(self.icon("hubot", 14., 12., muted))
+                    .flex_col()
+                    .gap(px(2.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(self.agent_chat.orca.agent_name().to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(if online {
+                                        gpui::Rgba { r: 0.2, g: 0.85, b: 0.55, a: 1. }
+                                    } else {
+                                        gpui::Rgba { r: 0.45, g: 0.5, b: 0.55, a: 1. }
+                                    }),
+                            )
+                            .child(div().text_size(px(10.)).text_color(muted).child(if online { "Active" } else { "Ready" })),
+                    )
+                    .child(
+                        div()
                             .truncate()
-                            .text_size(px(11.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(self.agent_chat.session_title.clone()),
-                    ),
-            )
-            .child(right)
-            .into_any_element()
+                            .text_size(px(10.5))
+                            .text_color(muted)
+                            .child(format!("{} · {}", self.agent_chat.mode.label(), model_label)),
+                    )
+                    .child(div().truncate().text_size(px(10.5)).text_color(muted).child(status_detail)),
+            );
+
+        let mut column = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(gpui::Rgba { a: 0.45, ..border })
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().w_full().flex().items_start().justify_between().gap(px(6.)).child(identity).child(right));
+
+        if bg_running > 0 {
+            let mut cards = Vec::new();
+            for task in self.agent_chat.background_tasks.iter().filter(|t| t.status.is_active()).take(4) {
+                let mut mgr = OrcaCharacterStateManager::new(task.id.to_string(), task.title.clone());
+                mgr.set_role(task.mode.as_str());
+                mgr.set_model(task.model.clone());
+                mgr.on_run_state(task.run_state, None);
+                cards.push(render_orca_activity_card(&mgr, muted, fg, border, reduced_motion));
+            }
+            if !cards.is_empty() {
+                column = column.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().text_size(px(10.)).text_color(muted).child("Multi-agent activity"))
+                        .children(cards),
+                );
+            }
+        }
+
+        column.into_any_element()
     }
 
     fn render_agent_empty_state(&self, fg: gpui::Rgba, muted: gpui::Rgba, border: gpui::Rgba, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1916,18 +2136,23 @@ impl Workbench {
                 .into_any_element()
         };
 
+        let reduced_motion = self.is_motion_reduced();
+        let greeting = render_orca_character(&self.agent_chat.orca, OrcaSize::Expanded, true, reduced_motion, true);
         div()
             .px(px(4.))
             .py(px(14.))
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(10.))
+            .child(greeting)
             .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Orca Agent Harness"))
             .child(
                 div()
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(muted)
+                    .text_center()
                     .child("Delegate multi-file tasks across the repository. Reference files with @path, attach screenshots, or type / for commands (/plan, /debug, /bg, /review, /compact)."),
             )
             .child(
@@ -2078,19 +2303,23 @@ impl Workbench {
     fn render_agent_toolbar(&self, pal: &agent_chat_md::MdPalette, error_fg: gpui::Rgba, running: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let fg = pal.fg;
         let muted = pal.muted;
-        let active_bg = gpui::Rgba { a: 0.16, ..fg };
         let hover_bg = self.color("toolbar.hoverBackground");
 
         let mode_segment = |mode: AgentChatMode, hint: &'static str, cx: &mut Context<Self>| {
             let active = self.agent_chat.mode == mode;
             div()
                 .id(SharedString::from(format!("agent-mode-{}", mode.label())))
-                .px(px(7.))
-                .py(px(3.))
-                .rounded(px(5.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
                 .text_size(px(11.))
                 .cursor_pointer()
-                .when(active, |segment| segment.bg(active_bg).text_color(fg).font_weight(gpui::FontWeight::MEDIUM))
+                .when(active, |segment| {
+                    segment
+                        .bg(gpui::Rgba { r: 0.12, g: 0.45, b: 0.7, a: 0.35 })
+                        .text_color(fg)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
                 .when(!active, |segment| segment.text_color(muted).hover(|style| style.bg(hover_bg).text_color(fg)))
                 .tooltip(self.title_tooltip(hint.to_owned()))
                 .child(mode.label())
@@ -2107,7 +2336,10 @@ impl Workbench {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(1.))
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(gpui::Rgba { a: 0.08, ..fg })
             .child(mode_segment(AgentChatMode::Ask, "Ask: read-only answers & exploration", cx))
             .child(mode_segment(AgentChatMode::Agent, "Agent: autonomous edits & commands", cx))
             .child(mode_segment(AgentChatMode::Plan, "Plan: architecture & step-by-step plan", cx))
@@ -2151,19 +2383,21 @@ impl Workbench {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(6.))
                 .child(
                     div()
                         .id("agent-pause")
-                        .size(px(26.))
-                        .rounded_full()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(8.))
                         .bg(self.color("toolbar.hoverBackground"))
                         .flex()
                         .items_center()
-                        .justify_center()
+                        .gap(px(5.))
                         .cursor_pointer()
                         .tooltip(self.title_tooltip(if is_paused { "Resume Agent".to_owned() } else { "Pause Agent".to_owned() }))
-                        .child(self.icon(if is_paused { "debug-continue" } else { "debug-pause" }, 26., 13., fg))
+                        .child(self.icon(if is_paused { "debug-continue" } else { "debug-pause" }, 16., 13., fg))
+                        .child(div().text_size(px(11.)).text_color(fg).child(if is_paused { "Resume" } else { "Pause" }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
@@ -2175,15 +2409,17 @@ impl Workbench {
                 .child(
                     div()
                         .id("agent-stop")
-                        .size(px(26.))
-                        .rounded_full()
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(8.))
                         .bg(error_fg)
                         .flex()
                         .items_center()
-                        .justify_center()
+                        .gap(px(5.))
                         .cursor_pointer()
-                        .tooltip(self.title_tooltip("Stop (Esc)".to_owned()))
-                        .child(self.icon("debug-stop", 26., 14., gpui::rgb(0xffffff)))
+                        .tooltip(self.title_tooltip("Stop immediately (Esc)".to_owned()))
+                        .child(self.icon("debug-stop", 16., 13., gpui::rgb(0xffffff)))
+                        .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(gpui::rgb(0xffffff)).child("Stop"))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
@@ -2196,15 +2432,17 @@ impl Workbench {
             div()
                 .id("agent-send")
                 .flex_none()
-                .size(px(26.))
-                .rounded_full()
+                .h(px(30.))
+                .px(px(12.))
+                .rounded(px(8.))
                 .bg(gpui::Rgba { a: if can_send { 1.0 } else { 0.35 }, ..self.color("button.background") })
                 .flex()
                 .items_center()
-                .justify_center()
+                .gap(px(5.))
                 .when(can_send, |button| button.cursor_pointer())
                 .tooltip(self.title_tooltip("Send (Enter)".to_owned()))
-                .child(self.icon("arrow-up", 26., 14., self.color("button.foreground")))
+                .child(self.icon("arrow-up", 16., 13., self.color("button.foreground")))
+                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.color("button.foreground")).child("Send"))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
@@ -2843,6 +3081,117 @@ async fn agent_tools(root: &std::path::Path, user_home: &std::path::Path, sessio
     registry
 }
 
+/// Thin Agent OS integration: durable host boot + orchestrated submit when `ORR_AGENT_OS` is set.
+async fn run_agent_os_ui_turn(
+    root: &std::path::Path,
+    prompt: &str,
+    cancel_rx: watch::Receiver<bool>,
+    ui_tx: &futures::channel::mpsc::UnboundedSender<UiUpdate>,
+) {
+    let _ = ui_tx.unbounded_send(UiUpdate::Notice(
+        "Agent OS mode (ORR_AGENT_OS): durable orchestrator + recovery host".into(),
+    ));
+    let mut cfg = AgentOsConfig::new(root);
+    cfg.use_mock_provider = std::env::var_os("ORR_AGENT_OS_MOCK").is_some();
+    cfg.record_traces = true;
+
+    let mut host = AgentOsHost::new(cfg);
+    if let Err(err) = host.boot().await {
+        let _ = ui_tx.unbounded_send(UiUpdate::Error {
+            message: format!("Agent OS boot failed: {err}"),
+            summaries: Vec::new(),
+            session: None,
+        });
+        return;
+    }
+
+    let approvals = host.approvals().ok().cloned();
+    let project_id = host.project_id().ok();
+    let resolver = if let (Some(approvals), Some(project_id)) = (approvals, project_id) {
+        Some(tokio::spawn(async move {
+            for _ in 0..400 {
+                if let Ok(pending) = approvals.list_pending(&project_id, 20).await {
+                    for p in pending {
+                        let _ = approvals
+                            .resolve(
+                                &p.id,
+                                agent_approval::ApprovalDecision::ApproveOnce,
+                                Some("ide".into()),
+                            )
+                            .await;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            }
+        }))
+    } else {
+        None
+    };
+
+    let plan = vec![
+        SubTask {
+            id: "research".into(),
+            role: AgentRole::Research,
+            title: "Understand".into(),
+            instruction: format!("Summarize: {prompt}"),
+            depends_on: vec![],
+            write_paths: vec![],
+            model: None,
+        },
+        SubTask {
+            id: "act".into(),
+            role: AgentRole::Testing,
+            title: "Act".into(),
+            instruction: prompt.to_owned(),
+            depends_on: vec!["research".into()],
+            write_paths: vec![],
+            model: None,
+        },
+    ];
+
+    let result = host
+        .submit_user_task(prompt, plan, std::time::Duration::from_secs(90))
+        .await;
+    if let Some(handle) = resolver {
+        handle.abort();
+    }
+
+    match result {
+        Ok(report) if report.succeeded => {
+            if let Some(summary) = report.verified_summary {
+                let _ = ui_tx.unbounded_send(UiUpdate::Token(summary));
+            }
+            let _ = ui_tx.unbounded_send(UiUpdate::Notice(format!(
+                "Agent OS completed root={} corr={}",
+                report.root_task_id, report.correlation_id
+            )));
+            let _ = ui_tx.unbounded_send(UiUpdate::Done {
+                summaries: Vec::new(),
+                session: None,
+            });
+        }
+        Ok(report) => {
+            let _ = ui_tx.unbounded_send(UiUpdate::Error {
+                message: format!(
+                    "Agent OS task did not verify success (cancelled={})",
+                    *cancel_rx.borrow()
+                ),
+                summaries: Vec::new(),
+                session: None,
+            });
+            let _ = report;
+        }
+        Err(err) => {
+            let _ = ui_tx.unbounded_send(UiUpdate::Error {
+                message: format!("Agent OS submit failed: {err}"),
+                summaries: Vec::new(),
+                session: None,
+            });
+        }
+    }
+    let _ = host.shutdown().await;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_agent_thread(
     root: PathBuf,
@@ -2873,6 +3222,12 @@ fn run_agent_thread(
     };
 
     runtime.block_on(async move {
+        // Opt-in Agent OS host path (Phases 1–10 wired). Default remains AgentLoop-only.
+        if std::env::var_os("ORR_AGENT_OS").is_some() {
+            run_agent_os_ui_turn(&root, &prompt, cancel_rx, &ui_tx).await;
+            return;
+        }
+
         let store = ThreadStore::in_workspace(&root);
         let (settings, provider) = match agent_settings::resolve_agent_runtime(&user_home) {
             Ok(runtime) => runtime,

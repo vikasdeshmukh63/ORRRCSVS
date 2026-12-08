@@ -44,6 +44,14 @@ struct Args {
     #[arg(long)]
     api_base: Option<String>,
 
+    /// Boot the Agent OS host and submit `prompt` as a durable orchestrated task.
+    #[arg(long)]
+    agent_os: bool,
+
+    /// Timeout seconds for `--agent-os` runs.
+    #[arg(long, default_value_t = 60)]
+    os_timeout_secs: u64,
+
     /// One-shot prompt. If omitted, starts a REPL.
     prompt: Option<String>,
 }
@@ -118,6 +126,14 @@ async fn main() -> Result<()> {
     }
     if let Some(base) = &args.api_base {
         settings.api_base_url = base.clone();
+    }
+
+    if args.agent_os {
+        let prompt = args
+            .prompt
+            .clone()
+            .context("--agent-os requires a one-shot prompt")?;
+        return run_agent_os(&workspace, &prompt, args.mock, args.os_timeout_secs).await;
     }
 
     let provider: Arc<dyn Provider> = if args.mock {
@@ -221,6 +237,105 @@ async fn main() -> Result<()> {
         let system = system_prompt(&workspace, settings.context_token_budget, mode).await?;
         run_turn(&turn, &workspace, &system, line.to_owned(), false, &changes).await?;
     }
+    Ok(())
+}
+
+async fn run_agent_os(
+    workspace: &std::path::Path,
+    prompt: &str,
+    mock: bool,
+    timeout_secs: u64,
+) -> Result<()> {
+    use std::time::Duration;
+
+    use agent_orch::{AgentRole, SubTask};
+    use agent_runtime::{AgentOsConfig, AgentOsHost};
+
+    let mut cfg = AgentOsConfig::new(workspace);
+    cfg.use_mock_provider = mock;
+    cfg.record_traces = true;
+
+    let mut host = AgentOsHost::new(cfg);
+    let recovery = host.boot().await.context("agent OS boot")?;
+    eprintln!(
+        "agent-os boot ok (recovery_ok={} project={:?})",
+        recovery.all_ok,
+        recovery.project_id
+    );
+
+    // Background resolver so gated tools can proceed in unattended CLI runs with --mock.
+    let approvals = host.approvals()?.clone();
+    let project_id = host.project_id()?;
+    let resolver = tokio::spawn(async move {
+        for _ in 0..500 {
+            if let Ok(pending) = approvals.list_pending(&project_id, 20).await {
+                for p in pending {
+                    let _ = approvals
+                        .resolve(
+                            &p.id,
+                            agent_approval::ApprovalDecision::ApproveOnce,
+                            Some("cli".into()),
+                        )
+                        .await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    });
+
+    let plan = vec![
+        SubTask {
+            id: "plan".into(),
+            role: AgentRole::Research,
+            title: "Understand request".into(),
+            instruction: format!("Summarize the user request: {prompt}"),
+            depends_on: vec![],
+            write_paths: vec![],
+            model: None,
+        },
+        SubTask {
+            id: "act".into(),
+            role: AgentRole::Testing,
+            title: "Execute".into(),
+            instruction: if mock {
+                format!(
+                    "CALL terminal_start {}\nUser request: {prompt}",
+                    serde_json::json!({
+                        "command": "echo agent-os-cli",
+                        "idempotency_key": "cli-echo",
+                        "wait": true
+                    })
+                )
+            } else {
+                prompt.to_owned()
+            },
+            depends_on: vec!["plan".into()],
+            write_paths: vec![],
+            model: None,
+        },
+    ];
+
+    let report = host
+        .submit_user_task(prompt, plan, Duration::from_secs(timeout_secs))
+        .await
+        .context("submit agent OS task")?;
+    resolver.abort();
+
+    if let Some(summary) = &report.verified_summary {
+        println!("{summary}");
+    }
+    if !report.succeeded {
+        bail!(
+            "agent OS task did not verify success (root={}, corr={})",
+            report.root_task_id,
+            report.correlation_id
+        );
+    }
+    eprintln!(
+        "agent-os completed root={} corr={}",
+        report.root_task_id, report.correlation_id
+    );
+    host.shutdown().await.context("agent OS shutdown")?;
     Ok(())
 }
 

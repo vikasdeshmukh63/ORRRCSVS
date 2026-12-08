@@ -25,6 +25,7 @@ pub async fn list_provider_models(kind: ProviderKind, base_url: &str, api_key: O
         ProviderKind::OpenAi
         | ProviderKind::Gemini
         | ProviderKind::OpenRouter
+        | ProviderKind::Nvidia
         | ProviderKind::OpenCode
         | ProviderKind::Ollama
         | ProviderKind::Vllm

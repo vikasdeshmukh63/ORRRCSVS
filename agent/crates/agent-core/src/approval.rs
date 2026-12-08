@@ -70,13 +70,24 @@ impl Approver for ChannelApprover {
 
 /// Tools that need consent before they run.
 pub fn needs_approval(tool_name: &str) -> bool {
-    crate::mode::is_external_tool(tool_name) || matches!(tool_name, "run_terminal" | "run_terminal_cmd" | "web_fetch" | "web_search" | "git_write")
+    crate::mode::is_external_tool(tool_name)
+        || matches!(
+            tool_name,
+            "run_terminal" | "run_terminal_cmd" | "web_fetch" | "web_search" | "git_write"
+        )
+        || tool_name.starts_with("terminal_")
+        || tool_name.starts_with("browser_")
+        || tool_name.starts_with("computer_")
 }
 
 /// The text shown in the approval prompt.
 pub fn approval_summary(tool_name: &str, arguments: &serde_json::Value) -> String {
     match tool_name {
-        "run_terminal" | "run_terminal_cmd" => arguments.get("command").and_then(|value| value.as_str()).unwrap_or("(no command)").to_owned(),
+        "run_terminal" | "run_terminal_cmd" | "terminal_start" => arguments
+            .get("command")
+            .and_then(|value| value.as_str())
+            .unwrap_or("(no command)")
+            .to_owned(),
         "git_write" => {
             let joined = match arguments.get("args") {
                 Some(serde_json::Value::Array(arr)) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" "),

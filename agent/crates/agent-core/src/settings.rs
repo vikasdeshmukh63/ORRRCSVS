@@ -19,6 +19,8 @@ pub enum ProviderKind {
     Anthropic,
     Gemini,
     OpenRouter,
+    /// NVIDIA NIM / build.nvidia.com hosted OpenAI-compatible API.
+    Nvidia,
     OpenCode,
     Ollama,
     Vllm,
@@ -32,6 +34,7 @@ impl ProviderKind {
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
             Self::OpenRouter => "openrouter",
+            Self::Nvidia => "nvidia",
             Self::OpenCode => "opencode",
             Self::Ollama => "ollama",
             Self::Vllm => "vllm",
@@ -45,6 +48,7 @@ impl ProviderKind {
             Self::Anthropic => "Anthropic (Claude)",
             Self::Gemini => "Google Gemini",
             Self::OpenRouter => "OpenRouter",
+            Self::Nvidia => "NVIDIA NIM",
             Self::OpenCode => "OpenCode",
             Self::Ollama => "Ollama (Local)",
             Self::Vllm => "vLLM / LM Studio (Local)",
@@ -58,6 +62,7 @@ impl ProviderKind {
             Self::Anthropic,
             Self::Gemini,
             Self::OpenRouter,
+            Self::Nvidia,
             Self::Ollama,
             Self::Vllm,
             Self::OpenCode,
@@ -71,6 +76,7 @@ impl ProviderKind {
             "anthropic" | "claude" => Some(Self::Anthropic),
             "gemini" | "google" => Some(Self::Gemini),
             "openrouter" => Some(Self::OpenRouter),
+            "nvidia" | "nim" | "nvidia-nim" => Some(Self::Nvidia),
             "opencode" => Some(Self::OpenCode),
             "ollama" => Some(Self::Ollama),
             "vllm" | "lmstudio" => Some(Self::Vllm),
@@ -85,6 +91,7 @@ impl ProviderKind {
             Self::Anthropic => "https://api.anthropic.com",
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::Nvidia => "https://integrate.api.nvidia.com/v1",
             Self::OpenCode => "http://127.0.0.1:4096/v1",
             Self::Ollama => "http://127.0.0.1:11434/v1",
             Self::Vllm => "http://127.0.0.1:8000/v1",
@@ -98,6 +105,7 @@ impl ProviderKind {
             Self::Anthropic => "claude-sonnet-4-20250514",
             Self::Gemini => "gemini-2.5-flash",
             Self::OpenRouter => "anthropic/claude-sonnet-4",
+            Self::Nvidia => "meta/llama-3.3-70b-instruct",
             Self::OpenCode => "default",
             Self::Ollama => "llama3.2",
             Self::Vllm => "Qwen/Qwen2.5-Coder-7B-Instruct",
@@ -112,10 +120,25 @@ impl ProviderKind {
             Self::Anthropic => &["claude-sonnet-4-20250514", "claude-opus-4-20250514", "claude-haiku-4-20250414"],
             Self::Gemini => &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
             Self::OpenRouter => &["anthropic/claude-sonnet-4", "openai/gpt-4.1", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3-0324"],
+            Self::Nvidia => &[
+                "meta/llama-3.3-70b-instruct",
+                "nvidia/llama-3.3-nemotron-super-49b-v1",
+                "meta/llama-3.1-70b-instruct",
+                "nvidia/nemotron-3-super-120b-a12b",
+                "mistralai/mistral-nemotron",
+            ],
             Self::OpenCode => &["default"],
             Self::Ollama => &["llama3.2", "llama3.1", "qwen2.5-coder", "codellama"],
             Self::Vllm => &["Qwen/Qwen2.5-Coder-7B-Instruct", "Qwen/Qwen2.5-Coder-32B-Instruct", "deepseek-ai/DeepSeek-Coder-V2-Lite-Instruct"],
             Self::Custom => &["gpt-4o-mini"],
+        }
+    }
+
+    /// Preferred environment variable for this provider's API key (never persisted).
+    pub fn default_api_key_env(self) -> &'static str {
+        match self {
+            Self::Nvidia => "NVIDIA_API_KEY",
+            _ => "ORR_AGENT_API_KEY",
         }
     }
 
@@ -208,6 +231,7 @@ impl AgentSettings {
         self.provider = provider;
         self.model = provider.default_model().into();
         self.api_base_url = provider.default_base_url().into();
+        self.api_key_env = provider.default_api_key_env().into();
     }
 
     pub fn api_key_from_env(&self) -> Option<String> {
@@ -261,6 +285,7 @@ impl AgentSettings {
             ProviderKind::OpenAi
             | ProviderKind::Gemini
             | ProviderKind::OpenRouter
+            | ProviderKind::Nvidia
             | ProviderKind::OpenCode
             | ProviderKind::Ollama
             | ProviderKind::Vllm
@@ -287,5 +312,24 @@ mod tests {
         assert_eq!(loaded.provider, ProviderKind::Anthropic);
         assert_eq!(loaded.model, "claude-test");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nvidia_nim_catalog_defaults() {
+        assert_eq!(ProviderKind::parse("nvidia"), Some(ProviderKind::Nvidia));
+        assert_eq!(ProviderKind::parse("NIM"), Some(ProviderKind::Nvidia));
+        assert_eq!(ProviderKind::Nvidia.id(), "nvidia");
+        assert_eq!(
+            ProviderKind::Nvidia.default_base_url(),
+            "https://integrate.api.nvidia.com/v1"
+        );
+        assert_eq!(ProviderKind::Nvidia.default_api_key_env(), "NVIDIA_API_KEY");
+        assert!(ProviderKind::Nvidia.needs_api_key());
+        assert!(ProviderKind::all().contains(&ProviderKind::Nvidia));
+        let mut settings = AgentSettings::default();
+        settings.apply_provider_defaults(ProviderKind::Nvidia);
+        assert_eq!(settings.api_base_url, "https://integrate.api.nvidia.com/v1");
+        assert_eq!(settings.api_key_env, "NVIDIA_API_KEY");
+        assert_eq!(settings.model, "meta/llama-3.3-70b-instruct");
     }
 }

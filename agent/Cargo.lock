@@ -46,7 +46,10 @@ dependencies = [
 name = "agent-cli"
 version = "0.1.0"
 dependencies = [
+ "agent-approval",
  "agent-core",
+ "agent-orch",
+ "agent-runtime",
  "anyhow",
  "async-trait",
  "clap",
@@ -210,6 +213,34 @@ dependencies = [
  "agent-storage",
  "agent-tasks",
  "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-runtime"
+version = "0.1.0"
+dependencies = [
+ "agent-approval",
+ "agent-browser",
+ "agent-bus",
+ "agent-command-center",
+ "agent-computer",
+ "agent-core",
+ "agent-orch",
+ "agent-queue",
+ "agent-recovery",
+ "agent-registry",
+ "agent-storage",
+ "agent-tasks",
+ "agent-terminal",
+ "agent-workflow",
+ "async-trait",
+ "futures",
  "rusqlite",
  "serde",
  "serde_json",
