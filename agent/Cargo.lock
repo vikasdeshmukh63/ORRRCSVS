@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "agent-approval"
+version = "0.1.0"
+dependencies = [
+ "agent-bus",
+ "agent-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "agent-browser"
 version = "0.1.0"
 dependencies = [
@@ -40,6 +54,27 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "agent-command-center"
+version = "0.1.0"
+dependencies = [
+ "agent-approval",
+ "agent-bus",
+ "agent-queue",
+ "agent-recovery",
+ "agent-registry",
+ "agent-storage",
+ "agent-tasks",
+ "agent-workflow",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

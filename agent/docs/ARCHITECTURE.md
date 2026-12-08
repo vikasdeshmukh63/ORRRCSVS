@@ -8,7 +8,7 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 
 **In-editor Graphify (C2 UI):** `native/crates/app/src/workbench/graphify.rs` — Explorer button + palette + folder-open offer call `graphify update` off the UI thread. Keep further agent-tool integration under `agent/`.
 
-## Crates (Agent OS Phases 1–8)
+## Crates (Agent OS Phases 1–10)
 
 | Crate | Path | Role |
 |---|---|---|
@@ -28,6 +28,8 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 | `agent-workflow` | `agent/crates/agent-workflow` | Durable n8n-style DAG engine: versioned graphs, Trigger/Action/If/Switch/Loop/Parallel/Join/Delay/HumanApproval nodes, per-node idempotent checkpoints, crash resume |
 | `agent-scheduler` | `agent/crates/agent-scheduler` | Automation scheduler: cron/interval/once wall-clock triggers, missed-run (`skip`/`fire_once`/`catch_up`) and concurrency (`allow`/`forbid`/`replace`) policies firing workflow executions |
 | `agent-recovery` | `agent/crates/agent-recovery` | 7-step startup crash recovery (storage → outbox → message leases → sessions/agents → task leases → tool classification → workflow resume); two-phase tool intent log; non-idempotent `ambiguous_crash` HITL guard |
+| `agent-approval` | `agent/crates/agent-approval` | Durable HITL approvals (`approve_once` / `approve_for_task` / `deny` / `cancel_task`) plus deterministic `PolicyEngine` (workspace bounds, git push, desktop, payment, egress) |
+| `agent-command-center` | `agent/crates/agent-command-center` | 8-section Command Center view-models (Dashboard, Agents, Messages, Queues, Workflows, Computer, Tasks, Executions), workflow graph inspector, secret scrubbing, threat/perf gates for GPUI binding |
 
 Build/test from the overlay workspace:
 
