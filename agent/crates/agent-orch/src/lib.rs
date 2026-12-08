@@ -14,6 +14,7 @@
 
 mod guard;
 mod lease;
+mod orchestrator;
 mod plan;
 mod role;
 mod router;
@@ -22,6 +23,10 @@ mod supervisor;
 
 pub use guard::{FILE_WRITE_TOOLS, LeaseGuard, named_paths};
 pub use lease::{FileLeaseManager, LeaseBlocked, LeaseConflict, LeaseSet, normalize_path};
+pub use orchestrator::{
+    ExecutionStrategy, OrchestrationReport, OrchestratorConfig, OrchestratorError, OrchestratorResult,
+    OrchestratorService, demo_auth_plan,
+};
 pub use plan::{MAX_TASKS, PlanError, SubTask, parse_plan, validate_plan};
 pub use role::AgentRole;
 pub use router::{ModelRouter, RouteTarget};

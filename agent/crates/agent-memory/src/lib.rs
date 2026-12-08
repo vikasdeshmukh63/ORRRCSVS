@@ -19,7 +19,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+mod structured;
 mod tools;
+
+pub use structured::{
+    MemoryLayer, MemoryNamespace, MemoryPrincipal, StructuredMemoryRecord, StructuredMemoryStore,
+};
 pub use tools::{MemorySaveTool, MemorySearchTool, register_memory_tools};
 
 /// Longest accepted entry id.
@@ -41,6 +46,14 @@ pub enum MemoryError {
     NoSession,
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("storage error: {0}")]
+    Storage(String),
+}
+
+impl From<agent_storage::StorageError> for MemoryError {
+    fn from(value: agent_storage::StorageError) -> Self {
+        Self::Storage(value.to_string())
+    }
 }
 
 pub type MemoryResult<T> = Result<T, MemoryError>;

@@ -8,17 +8,19 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 
 **In-editor Graphify (C2 UI):** `native/crates/app/src/workbench/graphify.rs` — Explorer button + palette + folder-open offer call `graphify update` off the UI thread. Keep further agent-tool integration under `agent/`.
 
-## Crates (Phase 1–2)
+## Crates (Agent OS Phases 1–4)
 
 | Crate | Path | Role |
 |---|---|---|
 | `agent-core` | `agent/crates/agent-core` | Loop, providers, tools, modes, context assembly, settings, path policy, disk `ThreadStore` |
-| `agent-memory` | `agent/crates/agent-memory` | Three memory layers as markdown files (project, user, task) with `memory_search` and `memory_save` tools |
 | `agent-mcp` | `agent/crates/agent-mcp` | MCP client over stdio and HTTP JSON-RPC; registers `mcp__<server>__<tool>` tools |
-| `agent-orch` | `agent/crates/agent-orch` | Supervisor, seven specialist roles, file leases, per-role model routing, planner plan validation |
 | `agent-storage` | `agent/crates/agent-storage` | SQLite WAL pool (`.orca/agent-os.db` + `~/.orca/User/agent-os-user.db`), versioned 21-table Agent OS relational schema, core IDs & lifecycle state machines, transactional outbox rows |
 | `agent-bus` | `agent/crates/agent-bus` | Internal typed `EventBus` (`agent.*`, `task.*`, `message.*`, `tool.*`, `approval.*`, `workflow.*`, `desktop.*`) backed by a crash-safe SQLite transactional outbox relay |
 | `agent-queue` | `agent/crates/agent-queue` | Broker-independent `MessageBroker` + `SqliteBroker` across 9 logical queues and 17 typed message schemas with visibility leases, ack/nack, exponential backoff, idempotency deduplication, anti-loop `MessageRouter`, and Dead-Letter Queue |
+| `agent-tasks` | `agent/crates/agent-tasks` | Central task engine: 10-status lifecycle, parent-child trees, finish-to-start DAG with cycle detection, lease ownership + fencing tokens, dependency wakeups, context reconstruction |
+| `agent-registry` | `agent/crates/agent-registry` | Agent registry (create/clone/start/stop/pause/resume/import/export), heartbeat monitor, `AgentCommunicator` A2A protocol (`send_message` / `delegate_task` / `request_approval`), and `AgentInboxWorker` consumers |
+| `agent-orch` | `agent/crates/agent-orch` | Legacy in-process `Supervisor` plus queue-driven `OrchestratorService` with Sequential / Parallel / Hierarchical / Dynamic / HITL strategies over persistent tasks + inboxes |
+| `agent-memory` | `agent/crates/agent-memory` | File-based project/user/task markdown memory plus SQLite `StructuredMemoryStore` covering all 6 ACL-scoped layers (user/project/agent/conversation/task/workflow) |
 
 Build/test from the overlay workspace:
 
