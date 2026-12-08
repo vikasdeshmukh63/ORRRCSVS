@@ -8,7 +8,7 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 
 **In-editor Graphify (C2 UI):** `native/crates/app/src/workbench/graphify.rs` — Explorer button + palette + folder-open offer call `graphify update` off the UI thread. Keep further agent-tool integration under `agent/`.
 
-## Crates (Agent OS Phases 1–7)
+## Crates (Agent OS Phases 1–8)
 
 | Crate | Path | Role |
 |---|---|---|
@@ -27,6 +27,7 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 | `agent-terminal` | `agent/crates/agent-terminal` | Managed terminal pool: Allow/Ask/Deny classification, streaming ring buffers, workspace-bounded cwd, process-tree kill, concurrency limits, tool contracts |
 | `agent-workflow` | `agent/crates/agent-workflow` | Durable n8n-style DAG engine: versioned graphs, Trigger/Action/If/Switch/Loop/Parallel/Join/Delay/HumanApproval nodes, per-node idempotent checkpoints, crash resume |
 | `agent-scheduler` | `agent/crates/agent-scheduler` | Automation scheduler: cron/interval/once wall-clock triggers, missed-run (`skip`/`fire_once`/`catch_up`) and concurrency (`allow`/`forbid`/`replace`) policies firing workflow executions |
+| `agent-recovery` | `agent/crates/agent-recovery` | 7-step startup crash recovery (storage → outbox → message leases → sessions/agents → task leases → tool classification → workflow resume); two-phase tool intent log; non-idempotent `ambiguous_crash` HITL guard |
 
 Build/test from the overlay workspace:
 
