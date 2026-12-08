@@ -8,7 +8,7 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 
 **In-editor Graphify (C2 UI):** `native/crates/app/src/workbench/graphify.rs` — Explorer button + palette + folder-open offer call `graphify update` off the UI thread. Keep further agent-tool integration under `agent/`.
 
-## Crates (Agent OS Phases 1–5)
+## Crates (Agent OS Phases 1–6)
 
 | Crate | Path | Role |
 |---|---|---|
@@ -23,6 +23,8 @@ ORRRCSVS adds the agent harness beside VSRustium without absorbing the port. Ups
 | `agent-memory` | `agent/crates/agent-memory` | File-based project/user/task markdown memory plus SQLite `StructuredMemoryStore` covering all 6 ACL-scoped layers (user/project/agent/conversation/task/workflow) |
 | `agent-computer` | `agent/crates/agent-computer` | Safe Computer Use client: four safety modes, Observe→Authorize→Act→Verify loop, emergency stop, action log, JSON-Lines sidecar client (`#![forbid(unsafe_code)]`) |
 | `agent-computerd` | `agent/crates/agent-computerd` | Out-of-process `orca-computerd` daemon: mock + Windows Win32 (`EnumWindows`/`SendInput`) adapters, macOS/Linux scaffolds; all OS FFI isolated here |
+| `agent-browser` | `agent/crates/agent-browser` | Browser automation: multi-tab sessions, DOM refs, screenshots, sensitive-action confirmation, cookie/secret scrubbing, universal tool contracts; mock engine (Playwright worker-ready trait) |
+| `agent-terminal` | `agent/crates/agent-terminal` | Managed terminal pool: Allow/Ask/Deny classification, streaming ring buffers, workspace-bounded cwd, process-tree kill, concurrency limits, tool contracts |
 
 Build/test from the overlay workspace:
 
