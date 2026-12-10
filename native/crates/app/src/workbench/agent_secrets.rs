@@ -1,7 +1,54 @@
 //! Per-provider API keys for Orca Agent. Values live in the OS secret store (Windows Credential
 //! Manager / macOS Keychain); never in the git tree or plaintext settings.
 
+use std::path::{Path, PathBuf};
+use std::sync::Once;
+
 const SERVICE: &str = "Orca Agent Secrets";
+
+/// Load repo / cwd `.env` once. Existing process env wins (dotenvy default).
+pub fn load_dotenv() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for path in dotenv_candidates() {
+            if path.is_file() {
+                match dotenvy::from_path(&path) {
+                    Ok(_) => eprintln!("[orca-agent] loaded env from {}", path.display()),
+                    Err(error) => eprintln!("[orca-agent] .env load skipped ({}): {error}", path.display()),
+                }
+                return;
+            }
+        }
+        let _ = dotenvy::dotenv();
+    });
+}
+
+fn dotenv_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        out.push(cwd.join(".env"));
+        out.push(cwd.join("..").join(".env"));
+        out.push(cwd.join("../..").join(".env"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join(".env"));
+            out.push(dir.join("..").join(".env"));
+            out.push(dir.join("../..").join(".env"));
+            out.push(dir.join("../../..").join(".env"));
+        }
+    }
+    out
+}
+
+/// Prefer workspace-root `.env` when a folder is open (still Once-safe via load_dotenv first).
+pub fn load_dotenv_from_workspace(workspace_root: &Path) {
+    load_dotenv();
+    let path = workspace_root.join(".env");
+    if path.is_file() {
+        let _ = dotenvy::from_path(&path);
+    }
+}
 
 pub fn account_for(provider_id: &str) -> String {
     format!("apiKey.{}", provider_id.trim().to_ascii_lowercase())
@@ -35,9 +82,41 @@ pub fn has(provider_id: &str) -> bool {
     get(provider_id).is_some()
 }
 
-/// Resolve the API key for a turn: stored secret, else `ORR_AGENT_API_KEY` / settings env name.
+/// Resolve the API key for a turn: OS secret store → named env for that provider → legacy fallbacks.
 pub fn resolve_api_key(provider_id: &str, env_name: &str) -> Option<String> {
-    get(provider_id).or_else(|| std::env::var(env_name).ok().filter(|value| !value.is_empty()))
+    load_dotenv();
+    get(provider_id)
+        .or_else(|| env_nonempty(env_name))
+        .or_else(|| env_nonempty(canonical_env_for_provider(provider_id)))
+        .or_else(|| {
+            // Legacy generic name (older .env files).
+            env_nonempty("ORR_AGENT_API_KEY")
+        })
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Canonical `.env` variable name for a provider id (matches `ProviderKind::default_api_key_env`).
+fn canonical_env_for_provider(provider_id: &str) -> &'static str {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "openai" => "OPENAI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "gemini" => "GEMINI_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
+        "nvidia" => "NVIDIA_API_KEY",
+        "groq" => "GROQ_API_KEY",
+        "opencode" => "OPENCODE_API_KEY",
+        "ollama" => "OLLAMA_API_KEY",
+        "vllm" => "VLLM_API_KEY",
+        "custom" => "CUSTOM_LLM_API_KEY",
+        "yepapi" => "YEP_API_KEY",
+        _ => "",
+    }
 }
 
 #[cfg(all(target_os = "windows", not(test)))]

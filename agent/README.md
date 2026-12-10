@@ -25,13 +25,20 @@ cd native && cargo build -p app
 cd agent && cargo run -p agent-cli -- --mock "hello"
 ```
 
-API keys: set `ORR_AGENT_API_KEY` (optional `ORR_AGENT_API_BASE`); never commit secrets. Mock mode is the default in the panel until you toggle off the beaker.
+API keys: copy [`.env.example`](../.env.example) → repo-root `.env` (gitignored). Each provider has its own name (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, …, plus `YEP_API_KEY` for tools). Prefer OS secret store / Agent Settings when available. Never commit secrets. Keep Offline mock off for live providers.
+
+Self-hosted (Ollama, vLLM, LM Studio, llama.cpp, Custom): pick that provider in Agent Settings, set **Base URL** to the OpenAI-compatible root (`http://host:port/v1`), leave API key blank unless your gateway requires one, and set **Model** to the id your server expects (same as the JSON `model` field).
+
+## Default skills
+
+Always-on Agent Skills live under [`skills/`](skills/): bundled Anthropic + Vercel packs plus an [awesome-agent-skills](https://github.com/heilcheng/awesome-agent-skills) catalog. The system prompt lists bundled skills; `list_skills` / `read_skill` load full `SKILL.md` on demand. Refresh with `skills/scripts/sync-skills.sh`.
 
 ## What belongs here
 
 - Harness architecture notes and sync docs (`docs/`, `SYNC.md`).
 - Agent crates, prompts, tool schemas, and integration stubs under this workspace until intentionally wired into `native/`.
 - Overlay-only decisions that must not rewrite upstream ledger or 1:1 port rules.
+- Default skill packs and catalog under `skills/` (see `skills/README.md`).
 
 ## What does not belong here
 

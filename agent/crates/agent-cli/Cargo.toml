@@ -10,9 +10,14 @@ name = "orca-agent"
 path = "src/main.rs"
 
 [dependencies]
+agent-approval = { path = "../agent-approval" }
 agent-core = { path = "../agent-core" }
+agent-orch = { path = "../agent-orch" }
+agent-runtime = { path = "../agent-runtime" }
 anyhow.workspace = true
+async-trait.workspace = true
 clap = { version = "4", features = ["derive"] }
+dotenvy.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

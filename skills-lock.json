@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "rive": {
+      "commit": "5f2a8e20c43bb63f470d4cabe259f20eee818f57",
+      "computedHash": "3302c163bd30a40c98f424f2cf5279b9ffde08c9af04dfba83f892e7cfadf2a9",
+      "skillPath": "skills/rive/SKILL.md",
+      "source": "rive-app/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

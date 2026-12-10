@@ -1,0 +1,32 @@
+## read_file
+state_changed Thinking
+state_changed Executing
+state_changed Running Tools
+tool_finished read_file error=false <untrusted_content source="read_file">\none\n</untrusted_content>
+state_changed Thinking
+state_changed Executing
+state_changed Completed
+## outside_path
+state_changed Thinking
+state_changed Executing
+state_changed Running Tools
+tool_finished read_file error=true `../elsewhere.txt` is outside the workspace, so `read_file` was not run. Use a path inside the workspace.
+state_changed Thinking
+state_changed Executing
+state_changed Completed
+## delete_without_approver
+state_changed Thinking
+state_changed Executing
+state_changed Running Tools
+tool_finished delete_file error=true `delete_file` needs the user's approval (Delete a.txt), and nobody can give it in this run
+state_changed Thinking
+state_changed Executing
+state_changed Completed
+## web_fetch_without_approver
+state_changed Thinking
+state_changed Executing
+state_changed Running Tools
+tool_finished web_fetch error=true <untrusted_content source="web_fetch">\nfetching a page needs the user's approval, and none was given\n</untrusted_content>
+state_changed Thinking
+state_changed Executing
+state_changed Completed

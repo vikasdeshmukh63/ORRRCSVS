@@ -1,0 +1,22 @@
+[package]
+name = "agent-provider-yepapi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Optional YepAPI tool provider (MCP-first, HTTP fallback) — isolated from AgentLoop"
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+agent-mcp = { path = "../agent-mcp" }
+agent-provider = { path = "../agent-provider" }
+async-trait.workspace = true
+dotenvy.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
