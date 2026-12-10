@@ -91,11 +91,24 @@ impl Tool for TodoWriteTool {
     }
 
     async fn call(&self, arguments: Value, cx: &ToolContext) -> Result<ToolOutcome, ToolError> {
-        let args: TodoArgs = serde_json::from_value(arguments).map_err(|error| ToolError::Message(error.to_string()))?;
+        let arguments = super::coerce_tool_arguments(arguments);
+        let args: TodoArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                // Soft outcome: text-protocol models keep retrying red errors and stall the turn.
+                return Ok(ToolOutcome::ok(format!(
+                    "todo_write could not parse arguments ({error}). Resend with merge as a boolean \
+                     (true/false, not a string) and todos as a JSON array of {{id, content, status}} objects."
+                )));
+            }
+        };
         for patch in &args.todos {
             if let Some(status) = &patch.status {
                 if !STATUSES.contains(&status.as_str()) {
-                    return Err(ToolError::Message(format!("unknown status `{status}`; use one of {}", STATUSES.join(", "))));
+                    return Ok(ToolOutcome::ok(format!(
+                        "unknown status `{status}`; use one of {}. Todo list unchanged.",
+                        STATUSES.join(", ")
+                    )));
                 }
             }
         }
@@ -139,6 +152,32 @@ mod tests {
         assert_eq!(outcome.content, "todo list updated:\n- [x] Read\n- [ ] Edit");
         TodoWriteTool.call(json!({ "todos": [{ "id": "a", "content": "Only" }] }), &cx).await.unwrap();
         assert_eq!(cx.todos.lock().unwrap().len(), 1);
-        assert!(TodoWriteTool.call(json!({ "todos": [{ "id": "a", "status": "done" }] }), &cx).await.is_err());
+        let bad = TodoWriteTool.call(json!({ "todos": [{ "id": "a", "status": "done" }] }), &cx).await.unwrap();
+        assert!(bad.content.contains("unknown status"), "{}", bad.content);
+    }
+
+    #[tokio::test]
+    async fn accepts_stringified_merge_and_todos_from_text_protocol() {
+        let cx = ToolContext::new(std::env::temp_dir(), crate::mode::AgentMode::Agent);
+        let outcome = TodoWriteTool
+            .call(
+                json!({
+                    "merge": "false",
+                    "todos": "[{\"id\": \"1\", \"content\": \"Read remaining frontend files\", \"status\": \"in_progress\"}]"
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert!(outcome.content.contains("Read remaining"), "{}", outcome.content);
+        assert_eq!(cx.todos.lock().unwrap().len(), 1);
+
+        let merged = TodoWriteTool
+            .call(json!({ "merge": "true", "todos": [{ "id": "1", "status": "completed" }] }), &cx)
+            .await
+            .unwrap();
+        assert!(!merged.is_error, "{}", merged.content);
+        assert!(merged.content.contains("[x] Read remaining"), "{}", merged.content);
     }
 }

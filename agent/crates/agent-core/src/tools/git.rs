@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
@@ -169,7 +170,25 @@ impl Tool for GitWriteTool {
         if !cx.terminal_approved {
             return Err(ToolError::Message("git_write requires user approval".into()));
         }
-        let args = check_write_args(&arguments)?;
+        let mut args = check_write_args(&arguments)?;
+        // Cursor-compatible commit attribution (Source Control → attributeCommitsToAgent).
+        if args.first().map(String::as_str) == Some("commit") {
+            let user_home = std::env::var_os("ORCA_USER_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .map(|h| PathBuf::from(h).join(".orca").join("User"))
+                });
+            if let Some(home) = user_home {
+                if let Some(trailer) = crate::AgentSettings::load(&home).source_control.commit_coauthor_trailer() {
+                    if !args.iter().any(|a| a.contains("Co-authored-by:")) {
+                        args.push("--trailer".into());
+                        args.push(trailer.to_owned());
+                    }
+                }
+            }
+        }
         let mut command = Command::new("git");
         command
             .arg("-C")

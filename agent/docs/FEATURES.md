@@ -17,7 +17,7 @@ Build these first. Without them there is no real agent.
 | ID | Feature | Description | Status |
 |---|---|---|---|
 | A1 | Agent loop | Centralized 11-state `AgentRunState` machine (`ExecutionId`), `PauseController` (pause/resume), per-tool timeouts, JSONL `TraceStore`, `UsageMetrics` cost ledger, and self-healing Post-Edit Verification Gate | done |
-| A2 | Provider layer | True HTTP SSE byte-stream chunking (`SseDecoder` + `OpenAiStreamAssembler` / `AnthropicStreamAssembler` + JSON fallback), transient HTTP backoff retries, `FallbackProvider` failover, and 9 providers (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `NVIDIA NIM`, `Ollama`, `vLLM`, `OpenCode`, `Custom`) | done |
+| A2 | Provider layer | True HTTP SSE byte-stream chunking (`SseDecoder` + `OpenAiStreamAssembler` / `AnthropicStreamAssembler` + JSON fallback), transient HTTP backoff retries, `FallbackProvider` failover, and 10 providers (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `NVIDIA NIM`, `Groq`, `Ollama`, `vLLM`, `OpenCode`, `Custom`) | done |
 | A3 | Tool runtime | Typed tools with per-tool timeouts, permissions, streaming progress, structured errors. Cursor's agent tool set + code intelligence (`read_diagnostics` via live `IdeHostBridge`, `find_symbol`, `find_references`, `analyze_imports`) + `git_write` (approval-gated `add`/`commit`/`checkout`/`switch`/`branch`/`stash`/`restore`, destructive flags refused); per-mode tool lists | done |
 | A4 | Context assembly | Priority-scored `ContextAssembler` (System/Mode -> Active File & Selection -> Live IDE Diagnostics & Terminal Tail -> Git snapshot -> `.cursor/rules/*.mdc` glob-scoped & `alwaysApply` rules + `@file` mentions) + automatic context-window compaction (`> 85%` window) | done |
 | A5 | Chat panel UI | Secondary side bar **Orca Agent** + Left Activity Bar **Agents** (`History` & `Library`) + Center **Agent Command Center** tab (`orca-agent-center`); in-panel `InputBox` composer (`@file`, `/slash` commands, image attachments, `Plan -> Agent` one-click approval); streaming tokens, expandable tool traces, and diff cards | done |
@@ -37,15 +37,15 @@ Features users expect from Cursor / Copilot-class products.
 
 | ID | Feature | Description | Status |
 |---|---|---|---|
-| B1 | Inline edit (Cmd-K style) | Selection → instruction → in-editor diff | doing |
-| B2 | Inline completion | Ghost-text completions; separable from the agent loop | todo |
+| B1 | Inline edit (Cmd-K style) | Selection → instruction → in-editor apply (`Ctrl/Cmd+Alt+K`) | done |
+| B2 | Inline completion | Ghost-text InjectedText at caret (`Ctrl/Cmd+Alt+\`); Tab accepts / Esc dismisses (`orcaInlineCompleteVisible`) | done |
 | B3 | @-mentions | `@` in Agent chat shows matching file suggestions; Tab/Enter insert `@path`; attachments load into the turn | done |
 | B4 | Apply / accept hunks | Per-hunk `DiffHunk` inspection (`Keep hunk` / `Undo hunk` in chat) + native side-by-side `DiffEditor` (`Diff`) & multi-file `MultiDiffEditor` (`Review all` / `/diff`) | done |
 | B5 | Checkpoints / restore | Automatic Git-aware wave checkpoints (`git_head`, `git_branch`, `post_hashes`) in `.orca/checkpoints/` with non-destructive `restore_checked` conflict detection | done |
 | B6 | Rules system | `CLAUDE.md`, `AGENTS*.md`, `ORRRCSVS.md`, and `.cursor/rules/*.mdc` / `.claude/rules/*.md` with YAML frontmatter `alwaysApply` and `globs` matching | done |
-| B7 | MCP client | Connect MCP servers over stdio and HTTP (JSON-RPC, SSE replies); `mcp__<server>__<tool>` tools need approval and are refused in Ask and Plan modes; servers come from `mcpServers` in `.cursor/mcp.json` or `.orca/mcp.json` in the workspace, or `.orca/User/mcp.json` in the user home. The server manager panel and per-tool toggles are not built yet | partial |
-| B8 | Subagents | Supervisor with seven specialist roles (Planner, Research, Frontend, Backend, Testing, Debugging, Reviewer), per-role modes and model routes, file leases enforced on each write, and dependency-ordered parallel runs (`agent-orch`). Not yet started from the chat or CLI | partial |
-| B9 | Hooks | Pre/post tool, stop, commit hooks (graphify auto-update already uses this pattern) | todo |
+| B7 | MCP client | Connect MCP servers over stdio and HTTP (JSON-RPC, SSE replies); `mcp__<server>__<tool>` tools need approval and are refused in Ask and Plan modes; servers come from `mcpServers` in `.cursor/mcp.json` or `.orca/mcp.json` in the workspace, or `.orca/User/mcp.json` in the user home. Agent Settings lists servers with enable/disable toggles | done |
+| B8 | Subagents | Supervisor with seven specialist roles (Planner, Research, Frontend, Backend, Testing, Debugging, Reviewer), per-role modes and model routes, file leases enforced on each write, and dependency-ordered parallel runs (`agent-orch`). Started from chat via `/orch`, Library **Orchestrate**, and Agent OS when `ORR_AGENT_OS` is set | done |
+| B9 | Hooks | Cursor-compatible `.cursor/hooks.json` / `.orca/hooks.json` command hooks (`preToolUse`, `postToolUse`, `beforeSubmitPrompt`, `stop`, shell/MCP/file variants) wired through `AgentLoop` (graphify stop hook already uses this file) | done |
 | B10 | Image / screenshot in chat | Multimodal `ContentPart::ImageUrl` serialized to OpenAI & Anthropic vision formats; native OS image picker + removable composer chips | done |
 | B11 | Voice / dictation | Optional; upstream left speech out | deferred |
 | B12 | Extension LM / Chat API | Real `vscode.lm` / `vscode.chat` providers so marketplace AI extensions work | todo |
@@ -61,12 +61,13 @@ Differentiate on Rust/GPUI, soft-fork hygiene, and local-first defaults—not on
 | C1 | Native-perf agent | Agent + UI without Electron AI tax; keep main thread free | todo |
 | C2 | Graphify-first context | Codebase Q&A and blast-radius via `graphify-out/` (not only embedding RAG). UI: Explorer **Build Codebase Graph** button, Command Palette, one-time folder-open offer (`orr.workbench.action.runGraphify` → `graphify update`). Agent tool: `graphify_query`. | doing |
 | C3 | Soft-fork sync hygiene | Prefer `agent/` overlay; warn before editing upstream-owned `native/` / `port/` | doing |
-| C4 | Port-aware agent | Understand ledger / `ARCHITECTURE.md` / 1:1 port rules when touching VSRustium code | todo |
-| C5 | Privacy-local by default | No Microsoft telemetry/sign-in; local models first-class (matches VSRustium ethos) | todo |
+| C4 | Port-aware agent | `/port` mode + Port Maintainer preset; seeds ledger/ARCHITECTURE/SYNC into context | done |
+| C5 | Privacy-local by default | Default provider Ollama; cloud opt-in; Cursor permissions/skills importable | done |
+| C12 | Default Agent Skills library | Always-on bundled Anthropic/Vercel skills + awesome-agent-skills catalog; `/skills` `/skill` slash + `list_skills` / `read_skill` | done |
 | C6 | Deterministic tool replay | Per-execution JSONL traces in `.orca/traces/<execution-id>.jsonl` (`TraceStore` + `TraceRecord`) for CI, debugging, and evals | doing |
 | C7 | GPUI retained-mode awareness | Know UI hot paths / `cx.notify()` when editing workbench views | todo |
 | C8 | Built-in bench / test gates | Can run `port/tools/cargo-test` / pixel checks; refuse “done” until green when asked | todo |
-| C9 | Import from Cursor / VS Code | Extend settings import to rules, MCP configs, ignore patterns | todo |
+| C9 | Import from Cursor / VS Code | `/import-cursor` copies rules, MCP, hooks, and ignore patterns into `.orca/` | done |
 | C10 | Agent-as-crate | Open harness others can embed; optional cloud later | todo |
 | C11 | Agent OS runtime host | `agent-runtime` boots recovery, durable inbox workers, real AgentLoop, verified tools, approvals, traces; CLI `--agent-os`; IDE opt-in via `ORR_AGENT_OS` | done |
 
@@ -83,7 +84,7 @@ Strategic opportunities beyond checklist parity.
 | D3 | Context pollution | Graph + rules + protected paths beats dump-all-files | todo |
 | D4 | AI that fights the editor | Harness designed for GPUI / Workbench invariants from day one | todo |
 | D5 | Dead extension AI APIs in VSRustium | Re-enable `vscode.lm` / `vscode.chat` with ORRRCSVS providers | todo |
-| D6 | No “port maintainer” agent | Mode specialized for VS Code→Rust port work (ledger, notes, tests) | todo |
+| D6 | No “port maintainer” agent | `AgentMode::Port` + Library preset + mode guide | done |
 | D7 | Weak eval culture in editor AI | Fixture transcripts + golden tool traces as first-class | todo |
 
 ---
@@ -174,6 +175,7 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 | 2026-12-03 | Agent chat `@` mention popup: fuzzy file matches above the in-panel composer |
 | 2026-12-03 | Phase 4 start: `@file` mentions, inline edit command, `.orca/checkpoints` + restore picker |
 | 2026-12-04 | Real providers + Agent Settings panel: OpenAI / Anthropic / OpenCode / Ollama / custom; OS secret store for keys (A2/A10) |
+| 2026-12-08 | Cursor REA wave 2: Cursor-compatible `approvalMode`/`mcpAllowlist`/`terminalAllowlist`/`autoRun`, skills + MEMORIES context load, `/port` mode, ghost-text inline complete (Tab/Esc), privacy-local Ollama defaults, `/import-cursor` permissions+skills |
 | 2026-12-07 | Agent writes and tracks changes (A3/A6/A7/A8): `edit_file` / `write_file` / `delete_file` / `list_dir`; `ChangeTracker` with diff, keep and undo; edit cards, change list, approval prompt and Stop in the chat; SEARCH/REPLACE protocol for models without tool calling; mode-aware system prompt |
 | 2026-12-07 | Chat readability and controls: Markdown parsed into blocks (tables, numbered and task lists, quotes, links, inline code chips, line breaks kept); code blocks with a language label, Copy and syntax colors; mode switch, model, @, clear, settings and Send/Stop moved under the input; Esc stops a running turn |
 | 2026-12-07 | More tools and a text protocol v2 (A3/A7): `find_files`, `move_file`, read-only `git`, `web_fetch`; models without tool calling run tools through ```tool blocks and edit through tolerant SEARCH/REPLACE blocks (placeholder paths, minified files, file text sent back on a failed edit); raw action blocks hidden from the chat |
@@ -194,3 +196,19 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 | 2026-12-08 | Runtime Integration (`agent-runtime`): production host wiring Phases 1–10 into live AgentLoop — startup recovery, durable workers, intent-logged terminal/browser/computer tools, ApprovalBridge, TraceBridge, CLI `--agent-os`, IDE `ORR_AGENT_OS` opt-in; acceptance E2E with restart recovery |
 | 2026-12-08 | Provider catalog: NVIDIA NIM (`https://integrate.api.nvidia.com/v1`, `NVIDIA_API_KEY`) as OpenAI-compatible provider with Nemotron / Llama presets |
 | 2026-12-08 | Orca character companion (A5): seven original GIF loops under `assets/orca/` driven by `OrcaCharacterStateManager` from AgentLoop `StateChanged` / tool / approval / pause events; chat header + empty-state greeting + compact reply avatar + multi-agent activity cards; reduced-motion still frames |
+| 2026-12-08 | REA study of Cursor 3.33.34 agent surface (`agent/docs/CURSOR_GAP.md`); shipped leftover agentic parity: Cursor-compatible hooks in `agent-core` (B9), `/orch` + Library Orchestrate supervisor (B8), MCP enable/disable manager in Agent Settings (B7), `/import-cursor` (C9), inline complete at caret (B2 partial), marked inline edit done (B1) |
+| 2026-12-08 | Production harden + UI: turn-epoch gating so Stop/Done ignore late events; settle stuck AGENT_RUNNING latch; standard IDE agent chrome (flat composer, quieter header/empty state, theme-token controls) |
+| 2026-12-08 | Optional YepAPI tool provider (`agent-provider` + `agent-provider-yepapi`): MCP-first (`npx @yepapi/mcp`) with HTTP fallback, OS-secret key injection, Integrations UI (enable/tools/usage), spend ledger + ResourceQuota/Payment gating; agent-core has no yepapi dependency |
+| 2026-12-09 | Stop/Esc reliability: AgentLoop races cancel against provider HTTP/stream and in-flight tools; dropping the cancel sender aborts; Esc bound via `orcaAgentTurnActive`; Stop button also handles click; cancel tests cover blocked stream + slow tool |
+| 2026-12-09 | Cursor-like chat UX: stick-to-bottom latch, streaming MD fence stability, in-transcript running tool cards, mode suggest + confirm (Ask/Plan/Debug/Agent) + mid-turn `suggest_mode`, chat code-block scroll, `agent.formatOnWrite` Silent format after agent writes |
+| 2026-12-09 | Providers: Groq (`GROQ_API_KEY`); Gemini strips `models/` + rejects Antigravity non-chat ids; NVIDIA key mix-up hints (`nvapi-` vs `yep_sk_`); multiline Agent composer (Shift+Enter newline, Enter send) |
+| 2026-12-09 | Model picker loads exclusively from the provider `/models` API (Refresh Models / open dropdown / paste key); static presets are mock-only; save requires a live-list id |
+| 2026-12-09 | Self-hosted OpenAI-compatible servers: Custom / Ollama / vLLM / OpenCode need no API key; paste Base URL (+ optional `/chat/completions` trimmed); type model id from request body when `/models` is empty |
+| 2026-12-09 | Local providers omit OpenAI `tools`/`tool_choice` in HTTP requests (vLLM without tool parsers); AgentLoop uses in-app text tool protocol; also recover from vLLM auto-tool-choice 400s |
+| 2026-12-09 | Step budget: default 96 (legacy ≤16 lifted on load), soft-complete + continue notice instead of Failed, workspace file-count scaling up to 256, Agent Settings presets |
+| 2026-12-09 | Cursor-like Agent chat chrome: floating rounded composer, “Plan, Build…” placeholder, ∞ Agent + model footer pills, flat N Files / Undo All / Keep All / Review strip, quieter header + empty state |
+| 2026-12-09 | Extension host on Bun: `build-exthost` rewrites `nodeCompileCache` so `flushCompileCache` is not a static ESM named import (Bun 1.3.x SyntaxError); Windows `node_modules` junction cleanup hardened |
+| 2026-12-10 | Agent turn end UX: hide live “working” chrome on terminal run states; prominent Turn ended banner (budget/stop/fail/idle); settle interrupted tool cards; quiet-turn watchdog |
+| 2026-12-10 | Default Agent Skills (C12): vendored Anthropic + Vercel packs under `agent/skills/bundled`, awesome-agent-skills catalog embedded; system prompt index + `list_skills` / `read_skill` progressive load |
+| 2026-12-10 | Cursor-like Agent Settings shell (left nav: General / Agents / Models / Source Control / Behavior / Browser & Network). Source Control persists PR provider, Agent Review, attribution, branch prefix (REA keys `autoRunBugbotOnCommit`, `attributeCommitsToAgent`, …); `git_write commit` appends Co-authored-by when attribution is on |
+| 2026-12-10 | Soft path hygiene for Plan/Ask tools: `list_dir`/`read_file` clamp `..`, soft-hint missing folders (no red tool_error), redirect absolute skill AppData paths to `read_skill` |

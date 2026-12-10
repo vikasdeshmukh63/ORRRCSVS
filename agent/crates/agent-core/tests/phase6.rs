@@ -165,7 +165,7 @@ async fn text_mode_tool_blocks_obey_the_mode_and_the_approval_gate() {
     std::fs::write(dir.join("a.txt"), "x").unwrap();
     let delete = "```tool\n{\"name\": \"delete_file\", \"arguments\": {\"path\": \"a.txt\"}}\n```";
     let mut config = LoopConfig::new(&dir);
-    config.mode = AgentMode::Plan;
+    config.set_mode(AgentMode::Plan);
     let (provider, requests) = Scripted::without_tools(vec![Reply::Text(delete.into()), Reply::Text("ok".into())]);
     run(provider, config, Some("sys"), "x").await;
     assert!(dir.join("a.txt").exists());
@@ -181,7 +181,7 @@ async fn text_mode_tool_blocks_obey_the_mode_and_the_approval_gate() {
 async fn ask_mode_in_text_mode_lists_only_read_tools_and_no_edit_protocol() {
     let dir = workspace("asktext");
     let mut config = LoopConfig::new(&dir);
-    config.mode = AgentMode::Ask;
+    config.set_mode(AgentMode::Ask);
     let (provider, requests) = Scripted::without_tools(vec![Reply::Text("fine".into())]);
     run(provider, config, Some("sys"), "explain").await;
     let system = requests.lock().unwrap()[0].messages[0].plain_text();

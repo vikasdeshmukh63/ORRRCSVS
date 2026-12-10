@@ -152,7 +152,7 @@ async fn a_listed_web_domain_is_read_without_a_prompt() {
     let approver = Arc::new(Counting { decision: Decision::Deny, asked: AtomicUsize::new(0) });
     let mut config = config(&dir);
     config.approver = Some(approver.clone());
-    config.permissions = PermissionPolicy { web_domains: vec!["docs.invalid".into()] };
+    config.permissions = PermissionPolicy { web_domains: vec!["docs.invalid".into()], ..Default::default() };
     let loop_ = AgentLoop::new(
         Arc::new(Script { calls: vec![("web_fetch", json!({ "url": "https://docs.invalid/page" }))] }),
         ToolRegistry::mvp(),
@@ -170,7 +170,7 @@ async fn an_unlisted_web_domain_still_needs_the_user() {
     let approver = Arc::new(Counting { decision: Decision::Deny, asked: AtomicUsize::new(0) });
     let mut config = config(&dir);
     config.approver = Some(approver.clone());
-    config.permissions = PermissionPolicy { web_domains: vec!["docs.invalid".into()] };
+    config.permissions = PermissionPolicy { web_domains: vec!["docs.invalid".into()], ..Default::default() };
     let loop_ = AgentLoop::new(Arc::new(Script { calls: vec![("web_fetch", json!({ "url": "https://other.invalid/" }))] }), ToolRegistry::mvp(), config);
     let outcome = loop_.run_once("read").await.expect("run");
     assert_eq!(approver.asked.load(Ordering::SeqCst), 1);

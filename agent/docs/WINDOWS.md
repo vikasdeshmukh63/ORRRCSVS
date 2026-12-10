@@ -11,8 +11,8 @@ macOS/Linux packaging and the Studio cross-build (`port/tools/windows-build`) ar
 | **Visual Studio Build Tools** (MSVC) | C++ workload + Windows SDK; required to link `*-pc-windows-msvc` |
 | **Rust** (stable) | `rustup` default host `x86_64-pc-windows-msvc` (or arm64) |
 | **Zig 0.17.x** | On `PATH`. Builds `libghostty-vt` for the terminal. Without it, `cargo` fails with `failed to execute zig build: program not found` |
-| **Node.js 24** | VS Code upstream compile |
-| **Bun** | Extension host build (`bun port/tools/build-exthost`) |
+| **Node.js 24** | VS Code upstream compile; also optional host via `orca --node` |
+| **Bun** | Extension host build (`bun port/tools/build-exthost`). Default host runtime; use `--node` if Bun misbehaves |
 | **cargo-gc** (optional) | `cargo install cargo-gc --version 0.2.0 --locked`; README uses `cargo gc …` |
 
 ### Git settings (required)
@@ -66,6 +66,8 @@ agent/scripts/dev-run --release
 On Windows you can also double-click / call `agent\scripts\dev-run.cmd`.
 
 One-time prerequisites (same as below): `upstream/` compiled, `bun port/tools/build-exthost`, Zig 0.17 on `PATH`. After Rust edits, `dev-run` rebuilds then starts; after only doc/config tweaks that the running app reloads, keep the window open.
+
+If the window vanishes right after `launching …/orca.exe`, check the console for `SyntaxError: Export named 'flushCompileCache'` (rebuild with `bun port/tools/build-exthost` — the builder rewrites that import for Bun) or for a second start that handed off to an already-running instance (`claimInstance` exits the new process).
 
 Installer / zip packaging is only for shipping (see Packaging).
 

@@ -18,6 +18,29 @@ for (const patch of [...new Glob('port/patches/src-*.patch').scanSync()].sort())
 	await $`patch -s -p1 -d ${build} -i ${resolve(patch)}`;
 }
 
+// Bun 1.3.x rejects a static ESM named import of `flushCompileCache` from `node:module`
+// (SyntaxError at load → extension host exits immediately). Rewrite before bundling.
+{
+	const compileCache = join(build, 'src/vs/base/node/nodeCompileCache.ts');
+	const before = readFileSync(compileCache, 'utf8');
+	const needle = "import { constants, enableCompileCache, flushCompileCache, getCompileCacheDir } from 'node:module';";
+	const replacement = [
+		"import { constants, enableCompileCache, getCompileCacheDir } from 'node:module';",
+		"import nodeModule from 'node:module';",
+		'',
+		'// Bun: no ESM named export for flushCompileCache — resolve from the module object (no-op if absent).',
+		'const flushCompileCache: () => void =',
+		"\ttypeof (nodeModule as { flushCompileCache?: () => void }).flushCompileCache === 'function'",
+		'\t\t? () => (nodeModule as { flushCompileCache: () => void }).flushCompileCache()',
+		'\t\t: () => { /* no-op on Bun / older Node */ };',
+		'',
+	].join('\n');
+	if (!before.includes(needle)) {
+		throw new Error(`${compileCache}: expected flushCompileCache named import to rewrite for Bun`);
+	}
+	writeFileSync(compileCache, before.replace(needle, replacement));
+}
+
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 // `release` is the port's build number (port/notes.md "Update feed"): the extension host keeps VS Code's product.
 const { release: _release, ...portProduct } = readJson('port/product.json');
@@ -38,10 +61,32 @@ writeFileSync(meta, source);
 symlinkSync(join(vscodeSrc, 'node_modules'), 'out-exthost/node_modules', 'junction');
 // The host loads AMD modules (iconv-lite-umd, jschardet) from node_modules beside out-exthost (network.ts
 // `nodeModulesPath`), where package-app puts them in the app. A real folder there (a Studio mirror's install from
-// before the split, milestone 22) stays.
-if (!lstatSync('node_modules', { throwIfNoEntry: false })?.isDirectory()) {
-	rmSync('node_modules', { force: true });
-	symlinkSync(join(vscodeSrc, 'node_modules'), 'node_modules', 'junction');
+// before the split, milestone 22) stays. On Windows a stale junction can make `rm` EFAULT — ignore and retry.
+{
+	const rootModules = 'node_modules';
+	const ok = () => {
+		try {
+			return lstatSync(rootModules).isDirectory();
+		} catch {
+			return false;
+		}
+	};
+	if (!ok()) {
+		try {
+			rmSync(rootModules, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+		} catch (error) {
+			console.warn(`[build-exthost] could not remove ${rootModules}:`, error);
+		}
+		if (!ok()) {
+			try {
+				symlinkSync(join(vscodeSrc, 'node_modules'), rootModules, 'junction');
+			} catch (error) {
+				if (!ok()) {
+					throw error;
+				}
+			}
+		}
+	}
 }
 // Bun's ESM imports of `fs` do not see uncFsGuard.ts's wrappers (port/patches/src-uncFsGuard.patch), so the bundle's
 // `fs` and `fs/promises` imports resolve to a module that loads the guard and re-exports the wrapped functions.

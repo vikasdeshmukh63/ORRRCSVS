@@ -183,7 +183,7 @@ async fn plan_and_ask_are_not_offered_write_tools() {
     let dir = workspace("modes");
     for (mode, expect_tools) in [(AgentMode::Plan, true), (AgentMode::Ask, true)] {
         let mut config = LoopConfig::new(&dir);
-        config.mode = mode;
+        config.set_mode(mode);
         let (provider, requests) = Scripted::new(vec![Reply::Text("hi".into())]);
         run(provider, config, None, "x").await;
         let requests = requests.lock().unwrap();
@@ -299,7 +299,7 @@ async fn text_blocks_are_ignored_once_the_model_has_called_tools_or_in_ask_mode(
     assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\nfn b() {}\n", "an explanation containing a block is not an edit");
     let (provider, _) = Scripted::new(vec![Reply::Text(BLOCK.into())]);
     let mut config = LoopConfig::new(&dir);
-    config.mode = AgentMode::Ask;
+    config.set_mode(AgentMode::Ask);
     run(provider, config, None, "explain").await;
     assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\nfn b() {}\n");
 }

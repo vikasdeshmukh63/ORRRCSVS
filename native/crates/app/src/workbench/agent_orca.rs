@@ -188,19 +188,19 @@ impl OrcaCharacterState {
 
     pub fn status_label(self) -> &'static str {
         match self {
-            Self::Idle => "Ready to help",
-            Self::Greeting => "Hey! What are we building today?",
-            Self::Thinking => "Thinking through your request…",
-            Self::Planning => "Creating an execution plan…",
-            Self::Executing => "Working on your request…",
-            Self::Coding => "Working on your code…",
-            Self::ToolRunning => "Using development tools…",
-            Self::WaitingApproval => "Waiting for your permission",
-            Self::NeedsAttention => "Needs your attention",
-            Self::Completed => "Task completed!",
-            Self::Failed => "I encountered an issue",
-            Self::Paused => "Task paused",
-            Self::Sleeping => "Resting until you need me",
+            Self::Idle => "Ready",
+            Self::Greeting => "Ready",
+            Self::Thinking => "Thinking",
+            Self::Planning => "Planning",
+            Self::Executing => "Working",
+            Self::Coding => "Editing",
+            Self::ToolRunning => "Running tool",
+            Self::WaitingApproval => "Needs approval",
+            Self::NeedsAttention => "Needs attention",
+            Self::Completed => "Done",
+            Self::Failed => "Failed",
+            Self::Paused => "Paused",
+            Self::Sleeping => "Idle",
         }
     }
 
@@ -373,7 +373,12 @@ impl OrcaCharacterStateManager {
     }
 
     pub fn on_paused(&mut self) {
-        self.apply(OrcaCharacterState::Paused, "");
+        // Stop / cancel: settle immediately so the header never stays "Active".
+        self.apply_forced(OrcaCharacterState::Idle, "");
+    }
+
+    pub fn force_idle(&mut self) {
+        self.apply_forced(OrcaCharacterState::Idle, "");
     }
 
     pub fn on_resumed(&mut self) {
@@ -384,7 +389,14 @@ impl OrcaCharacterStateManager {
         if self.generation != generation {
             return false;
         }
-        if matches!(self.state, OrcaCharacterState::Completed | OrcaCharacterState::Greeting | OrcaCharacterState::Failed) {
+        if matches!(
+            self.state,
+            OrcaCharacterState::Completed
+                | OrcaCharacterState::Greeting
+                | OrcaCharacterState::Failed
+                | OrcaCharacterState::Paused
+                | OrcaCharacterState::Sleeping
+        ) {
             self.apply(OrcaCharacterState::Idle, "");
             return true;
         }

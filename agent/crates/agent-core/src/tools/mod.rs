@@ -1,10 +1,12 @@
 //! Typed tools with JSON schemas for the provider and a shared execution context.
 
 mod apply_patch;
+mod args_coerce;
 mod code_intel;
 pub(crate) mod codebase_search;
 mod delete_file;
 mod echo;
+mod suggest_mode;
 mod edit_file;
 mod find_files;
 mod fs_util;
@@ -12,7 +14,9 @@ mod git;
 mod graphify_query;
 mod list_dir;
 mod move_file;
+mod list_skills;
 mod read_file;
+mod read_skill;
 mod run_terminal;
 mod search;
 mod todo_write;
@@ -20,7 +24,7 @@ mod web_fetch;
 mod web_search;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,17 +41,21 @@ use crate::mode::AgentMode;
 use crate::policy::PathPolicy;
 
 pub use apply_patch::{ApplyPatchArgs, ApplyPatchTool, WriteFileTool};
+pub(crate) use args_coerce::coerce_tool_arguments;
 pub use code_intel::{AnalyzeImportsTool, FindReferencesTool, FindSymbolTool, ReadDiagnosticsTool};
 pub use codebase_search::{CodebaseSearchArgs, CodebaseSearchTool};
 pub use delete_file::{DeleteFileArgs, DeleteFileTool};
 pub use echo::EchoTool;
+pub use suggest_mode::SuggestModeTool;
 pub use edit_file::{EditFileArgs, EditFileTool, ReapplyArgs, ReapplyTool, SearchReplaceArgs, SearchReplaceTool};
 pub use find_files::{FindFilesArgs, FindFilesTool};
 pub use git::{GitTool, GitWriteTool};
 pub use graphify_query::{GraphifyQueryArgs, GraphifyQueryTool};
 pub use list_dir::{ListDirArgs, ListDirTool};
+pub use list_skills::{ListSkillsArgs, ListSkillsTool};
 pub use move_file::{MoveFileArgs, MoveFileTool};
 pub use read_file::{ReadFileArgs, ReadFileTool};
+pub use read_skill::{ReadSkillArgs, ReadSkillTool};
 pub use run_terminal::{RunTerminalArgs, RunTerminalTool};
 pub use search::{SearchArgs, SearchTool};
 pub use todo_write::{TodoItem, TodoWriteTool, todo_markdown};
@@ -150,17 +158,126 @@ impl ToolContext {
         }
     }
 
+    /// Lexically normalize `path` under the workspace, clamping `..` so it never escapes the root.
+    /// Does not require the path to exist (unlike `canonicalize`) and avoids Windows `\\?\` prefix traps.
+    pub fn clamp_to_workspace(&self, path: &Path) -> PathBuf {
+        if path.is_absolute() {
+            return normalize_components(path);
+        }
+        let root = normalize_components(&self.workspace_root);
+        let root_len = root.components().count();
+        let mut out = root;
+        for component in path.components() {
+            match component {
+                Component::ParentDir => {
+                    if out.components().count() > root_len {
+                        out.pop();
+                    }
+                }
+                Component::CurDir => {}
+                Component::Normal(part) => out.push(part),
+                Component::Prefix(_) | Component::RootDir => {}
+            }
+        }
+        out
+    }
+
     /// Reject paths that escape the workspace (soft-fork / C3 hygiene).
+    /// Relative `..` is clamped to the workspace root instead of failing.
     pub fn ensure_inside_workspace(&self, path: &Path) -> Result<PathBuf, ToolError> {
-        let resolved = self.resolve(path);
-        let root = self.workspace_root.canonicalize().unwrap_or_else(|_| self.workspace_root.clone());
-        let full = resolved.canonicalize().unwrap_or(resolved.clone());
-        if full.starts_with(&root) {
-            Ok(full)
-        } else {
-            Err(ToolError::Message(format!("path `{}` is outside the workspace", path.display())))
+        if path.is_absolute() {
+            let full = normalize_components(path);
+            let root = normalize_components(&self.workspace_root);
+            let root_canon = self.workspace_root.canonicalize().unwrap_or_else(|_| root.clone());
+            let full_canon = full.canonicalize().unwrap_or_else(|_| full.clone());
+            if path_is_under(&full, &root)
+                || path_is_under(&full_canon, &root)
+                || path_is_under(&full_canon, &root_canon)
+                || path_is_under(&full, &root_canon)
+            {
+                return Ok(if full_canon.exists() { full_canon } else { full });
+            }
+            // Allow reading Agent Skills that live outside the workspace (Cursor host skill folders).
+            if is_under_skill_root(&full) || is_under_skill_root(&full_canon) {
+                return Ok(if full_canon.exists() { full_canon } else { full });
+            }
+            return Err(ToolError::Message(format!(
+                "path `{}` is outside the workspace; use a workspace-relative path, or `read_skill` for skill bodies",
+                path.display()
+            )));
+        }
+        Ok(self.clamp_to_workspace(path))
+    }
+
+    /// Top-level workspace entries for soft "path not found" hints.
+    pub fn workspace_top_entries(&self, limit: usize) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(&self.workspace_root) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    return None;
+                }
+                let display = if e.path().is_dir() {
+                    format!("{name}/")
+                } else {
+                    name
+                };
+                Some(display)
+            })
+            .collect();
+        names.sort();
+        names.truncate(limit.max(1));
+        names
+    }
+}
+
+/// Lexically resolve `.` / `..` without touching the filesystem.
+fn normalize_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
         }
     }
+    out
+}
+
+fn path_is_under(path: &Path, root: &Path) -> bool {
+    let path = strip_verbatim_prefix(normalize_components(path));
+    let root = strip_verbatim_prefix(normalize_components(root));
+    path.starts_with(&root)
+}
+
+/// Drop Windows verbatim (`\\?\`) prefixes so lexical comparisons stay consistent.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+fn is_under_skill_root(path: &Path) -> bool {
+    let needle = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    needle.contains("/skills/")
+        || needle.contains("/.claude/skills/")
+        || needle.contains("/.agents/skills/")
+        || needle.contains("/.cursor/skills/")
+        || needle.contains("/.orca/skills/")
+        || needle.contains("/orca/data/skills/")
 }
 
 #[async_trait]
@@ -275,6 +392,7 @@ impl ToolRegistry {
     pub fn mvp() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(EchoTool));
+        registry.register(Arc::new(SuggestModeTool));
         registry.register(Arc::new(CodebaseSearchTool));
         registry.register(Arc::new(ReadFileTool));
         registry.register(Arc::new(ListDirTool));
@@ -304,6 +422,8 @@ impl ToolRegistry {
         registry.register(Arc::new(AnalyzeImportsTool));
         registry.register(Arc::new(TodoWriteTool));
         registry.register(Arc::new(GraphifyQueryTool));
+        registry.register(Arc::new(ListSkillsTool));
+        registry.register(Arc::new(ReadSkillTool));
         registry
     }
 }

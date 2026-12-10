@@ -246,6 +246,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-provider"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-provider-yepapi"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "agent-mcp",
+ "agent-provider",
+ "async-trait",
+ "dotenvy",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "agent-queue"
 version = "0.1.0"
 dependencies = [
@@ -306,6 +336,8 @@ dependencies = [
  "agent-computer",
  "agent-core",
  "agent-orch",
+ "agent-provider",
+ "agent-provider-yepapi",
  "agent-queue",
  "agent-recovery",
  "agent-registry",
@@ -478,6 +510,8 @@ dependencies = [
  "agent-mcp",
  "agent-memory",
  "agent-orch",
+ "agent-provider",
+ "agent-provider-yepapi",
  "agent-runtime",
  "anyhow",
  "ashpd",
@@ -488,6 +522,7 @@ dependencies = [
  "config",
  "core-foundation 0.10.1",
  "diff",
+ "dotenvy",
  "exthost",
  "files",
  "futures",
@@ -1948,6 +1983,12 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
+
+[[package]]
+name = "dotenvy"
+version = "0.15.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downcast-rs"

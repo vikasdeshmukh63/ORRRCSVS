@@ -73,7 +73,37 @@ impl AgentLoopInboxHandler {
             task_id.cloned(),
             Some(agent_id.clone()),
         );
+        // Optional YepAPI provider — isolated; failures never abort the Agent OS host.
+        // Agent kind inferred from agent id prefix / suffix: coding deny-by-default.
+        let root = self.deps.workspace_root.clone();
+        let yep_key = std::env::var("YEP_API_KEY").ok().filter(|v| !v.is_empty());
+        let kind = agent_kind_hint(agent_id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = tokio::task::block_in_place(|| {
+                handle.block_on(agent_provider_yepapi::register_yepapi_into_for_agent(
+                    &mut registry,
+                    &root,
+                    yep_key,
+                    Some(kind.as_str()),
+                ))
+            });
+        }
+        let _ = task_id;
         registry
+    }
+}
+
+fn agent_kind_hint(agent_id: &AgentId) -> String {
+    let id = agent_id.as_str().to_ascii_lowercase();
+    if id.contains("seo") {
+        "seo".into()
+    } else if id.contains("research") {
+        "research".into()
+    } else if id.contains("cod") {
+        "coding".into()
+    } else {
+        // Default Agent OS agents are treated as coding (YepAPI deny-by-default).
+        "coding".into()
     }
 }
 
@@ -113,7 +143,7 @@ impl InboxHandler for AgentLoopInboxHandler {
         ));
 
         let mut config = LoopConfig::new(&self.deps.workspace_root);
-        config.mode = AgentMode::Agent;
+        config.set_mode(AgentMode::Agent);
         config.model = self.deps.model.clone();
         config.max_steps = self.deps.max_steps;
         config.terminal_approved = false;

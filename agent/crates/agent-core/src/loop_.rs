@@ -14,6 +14,7 @@ use crate::checkpoint::{CheckpointId, CheckpointStore};
 use crate::context::mode_guide;
 use crate::context_usage::{ContextUsage, estimate_tokens, measure};
 use crate::error::{AgentError, AgentResult};
+use crate::hooks::{HookEvent, HookPermission, HookRunner, shell_command_from_args};
 use crate::host::IdeHostBridge;
 use crate::mode::AgentMode;
 use crate::permissions::{PermissionPolicy, Verdict, evaluate};
@@ -54,6 +55,8 @@ const PATH_KEYS: &[&str] = &["target_file", "file_path", "path", "file"];
 pub struct LoopConfig {
     pub workspace_root: PathBuf,
     pub mode: AgentMode,
+    /// Live mode for the run (updated when the user accepts a mid-turn `suggest_mode`).
+    pub live_mode: std::sync::Arc<std::sync::Mutex<AgentMode>>,
     pub model: String,
     pub max_steps: usize,
     /// When true, `run_terminal_cmd` and the web tools are allowed for this run without asking.
@@ -78,6 +81,8 @@ pub struct LoopConfig {
     pub record_traces: bool,
     /// Standing permission choices (the domains `web_fetch` may read without a prompt).
     pub permissions: PermissionPolicy,
+    /// Cursor-compatible command hooks (`.cursor/hooks.json` / `.orca/hooks.json`).
+    pub hooks: HookRunner,
 }
 
 impl std::fmt::Debug for LoopConfig {
@@ -96,11 +101,13 @@ impl std::fmt::Debug for LoopConfig {
 
 impl LoopConfig {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+        let mode = AgentMode::Agent;
         Self {
             workspace_root: workspace_root.into(),
-            mode: AgentMode::Agent,
+            mode,
+            live_mode: std::sync::Arc::new(std::sync::Mutex::new(mode)),
             model: "mock".into(),
-            max_steps: 16,
+            max_steps: crate::settings::default_max_steps(),
             terminal_approved: false,
             path_policy: PathPolicy::default(),
             auto_checkpoint: true,
@@ -113,7 +120,22 @@ impl LoopConfig {
             verify_edits: true,
             record_traces: false,
             permissions: PermissionPolicy::default(),
+            hooks: HookRunner::default(),
         }
+    }
+
+    pub fn set_mode(&mut self, mode: AgentMode) {
+        self.mode = mode;
+        if let Ok(mut guard) = self.live_mode.lock() {
+            *guard = mode;
+        }
+    }
+
+    pub fn current_mode(&self) -> AgentMode {
+        self.live_mode
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(self.mode)
     }
 }
 
@@ -141,6 +163,8 @@ pub enum AgentEvent {
     FileChanged { path: String, kind: ChangeKind, added: usize, removed: usize, diff: String },
     /// The loop is waiting for the user to allow a tool call.
     ApprovalRequested { id: String, name: String, summary: String },
+    /// Live session mode changed after the user accepted `suggest_mode`.
+    ModeChanged { mode: AgentMode },
     /// What the next request fills of the context window, sent before each request.
     ContextUsage { usage: ContextUsage },
     /// The run's task list changed (`todo_write`).
@@ -338,16 +362,22 @@ async fn wait_if_paused(
     }
 }
 
-/// Resolves when cancel is signaled; never resolves if the sender is gone without signaling.
+/// Resolves when cancel is signaled, or when the cancel sender is dropped (Stop took the handle).
 async fn cancelled(mut cancel: watch::Receiver<bool>) {
     loop {
         if *cancel.borrow() {
             return;
         }
+        // Sender gone without an explicit `true` still means the UI abandoned this turn.
         if cancel.changed().await.is_err() {
-            std::future::pending::<()>().await;
+            return;
         }
     }
+}
+
+/// True when cancel is already set (cheap poll before starting work).
+fn is_cancelled(cancel: &watch::Receiver<bool>) -> bool {
+    *cancel.borrow()
 }
 
 fn add_system_note(messages: &mut Vec<Message>, note: &str) {
@@ -368,7 +398,7 @@ impl AgentLoop {
     }
 
     fn tool_context(&self, events: &broadcast::Sender<AgentEvent>) -> ToolContext {
-        let mut cx = ToolContext::new(self.config.workspace_root.clone(), self.config.mode);
+        let mut cx = ToolContext::new(self.config.workspace_root.clone(), self.config.current_mode());
         cx.terminal_approved = self.config.terminal_approved;
         cx.path_policy = self.config.path_policy.clone();
         cx.auto_checkpoint = self.config.auto_checkpoint;
@@ -401,7 +431,7 @@ impl AgentLoop {
 
     /// Run until the model stops calling tools, the step budget is hit, or cancel is signaled.
     pub async fn run(&self, mut messages: Vec<Message>, cancel: watch::Receiver<bool>, events: broadcast::Sender<AgentEvent>) -> AgentResult<LoopOutcome> {
-        let mode = self.config.mode;
+        let mut mode = self.config.current_mode();
         let mut steps = 0;
         // A model that rejects tool schemas (e.g. Ollama `llama3`) is switched to the text protocol below.
         let mut tools_enabled = self.provider.supports_tools(&self.config.model);
@@ -437,10 +467,54 @@ impl AgentLoop {
             wave_checkpoint: None,
             wave_label,
         };
+        {
+            let prompt = state.request.clone();
+            let session = self
+                .config
+                .hooks
+                .fire(
+                    HookEvent::SessionStart,
+                    None,
+                    serde_json::json!({
+                        "hook_event_name": HookEvent::SessionStart.as_str(),
+                        "session_id": self.config.execution_id.to_string(),
+                        "workspace_roots": [self.config.workspace_root.display().to_string()],
+                    }),
+                )
+                .await;
+            if let Some(ctx) = session.additional_context {
+                messages.push(Message::text(Role::User, format!("<hook_context>\n{ctx}\n</hook_context>")));
+            }
+            let submit = self
+                .config
+                .hooks
+                .fire(
+                    HookEvent::BeforeSubmitPrompt,
+                    Some("UserPromptSubmit"),
+                    serde_json::json!({
+                        "hook_event_name": HookEvent::BeforeSubmitPrompt.as_str(),
+                        "prompt": prompt,
+                        "session_id": self.config.execution_id.to_string(),
+                    }),
+                )
+                .await;
+            if submit.permission == HookPermission::Deny {
+                let reason = submit.user_message.unwrap_or_else(|| "blocked by beforeSubmitPrompt hook".into());
+                self.emit_state(AgentRunState::Failed, Some(reason.clone()), &events, &state.traces);
+                return Err(AgentError::Other(anyhow::anyhow!(reason)));
+            }
+            if let Some(ctx) = submit.additional_context {
+                messages.push(Message::text(Role::User, format!("<hook_context>\n{ctx}\n</hook_context>")));
+            }
+            if let Some(msg) = submit.agent_message {
+                let _ = events.send(AgentEvent::Notice { text: msg });
+            }
+        }
         // One context for the whole run, so the task list and `reapply`'s memory last from step to step.
         let cx = self.tool_context(&events);
 
         loop {
+            mode = self.config.current_mode();
             let think_state = if mode == AgentMode::Plan {
                 AgentRunState::Planning
             } else {
@@ -450,13 +524,14 @@ impl AgentLoop {
                 return Ok(self.finish(messages, steps, true, &mut state, &events));
             }
             if steps >= self.config.max_steps {
-                self.emit_state(
-                    AgentRunState::Failed,
-                    Some(format!("Step budget ({}) reached", self.config.max_steps)),
-                    &events,
-                    &state.traces,
-                );
-                return Err(AgentError::StepBudget(self.config.max_steps));
+                // Soft-stop: keep transcript + file changes; do not fail the turn.
+                let _ = events.send(AgentEvent::Notice {
+                    text: format!(
+                        "Reached the step budget ({}) for this turn. Progress is kept — send another message (for example \"continue\") to keep going.",
+                        self.config.max_steps
+                    ),
+                });
+                return Ok(self.finish(messages, steps, false, &mut state, &events));
             }
             steps += 1;
             self.emit_state(think_state, Some(format!("Step {steps}")), &events, &state.traces);
@@ -471,7 +546,16 @@ impl AgentLoop {
             state.metrics.prompt_tokens += usage.used();
             let _ = events.send(AgentEvent::ContextUsage { usage });
             let request = ChatRequest { messages: messages.clone(), tools, model: self.config.model.clone() };
-            let mut stream = match self.provider.complete(request).await {
+            if is_cancelled(&cancel) {
+                return Ok(self.finish(messages, steps, true, &mut state, &events));
+            }
+            // Race cancel against the HTTP round-trip so Stop is not stuck until the first token.
+            let mut stream = match tokio::select! {
+                result = self.provider.complete(request) => result,
+                () = cancelled(cancel.clone()) => {
+                    return Ok(self.finish(messages, steps, true, &mut state, &events));
+                }
+            } {
                 Ok(stream) => stream,
                 Err(err) => {
                     self.emit_state(AgentRunState::Failed, Some(err.to_string()), &events, &state.traces);
@@ -481,10 +565,16 @@ impl AgentLoop {
             let mut finished: Option<Message> = None;
             let mut tools_rejected = false;
             let mut streamed_executing = false;
-            while let Some(item) = stream.next().await {
-                if *cancel.borrow() {
-                    return Ok(self.finish(messages, steps, true, &mut state, &events));
-                }
+            loop {
+                let item = tokio::select! {
+                    next = stream.next() => next,
+                    () = cancelled(cancel.clone()) => {
+                        return Ok(self.finish(messages, steps, true, &mut state, &events));
+                    }
+                };
+                let Some(item) = item else {
+                    break;
+                };
                 match item {
                     Ok(ProviderStream::Delta(token)) => {
                         if !streamed_executing && !token.is_empty() && mode != AgentMode::Plan {
@@ -741,9 +831,11 @@ impl AgentLoop {
         path
     }
 
-    /// `call`'s arguments with its file path resolved (`resolve_path`).
+    /// `call`'s arguments with stringified JSON coerced and file paths resolved (`resolve_path`).
     fn resolve_arguments(&self, call: &ToolCall, mentions: &[String]) -> serde_json::Value {
-        let mut arguments = call.arguments.clone();
+        // Text-protocol models (qwen4, etc.) often emit `"merge": "false"` or `"todos": "[...]"`;
+        // coerce before serde so tools don't paint red type errors.
+        let mut arguments = crate::tools::coerce_tool_arguments(call.arguments.clone());
         if !FILE_PATH_TOOLS.contains(&call.name.as_str()) {
             return arguments;
         }
@@ -790,7 +882,7 @@ impl AgentLoop {
                 actions.extend(calls.into_iter().map(TextAction::Tool));
             }
         }
-        let can_edit = self.config.mode.allows("edit_file");
+        let can_edit = self.config.current_mode().allows("edit_file");
         actions.retain(|action| can_edit || matches!(action, TextAction::Tool(_)));
         if actions.is_empty() {
             return None;
@@ -974,6 +1066,109 @@ impl AgentLoop {
         (content, is_error)
     }
 
+    async fn handle_suggest_mode(
+        &self,
+        call: &ToolCall,
+        cancel: &watch::Receiver<bool>,
+        _state: &mut RunState,
+        events: &broadcast::Sender<AgentEvent>,
+    ) -> (String, bool) {
+        let wanted_raw = call
+            .arguments
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let reason = call
+            .arguments
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Switch modes to finish this task.")
+            .trim();
+        let wanted = match wanted_raw.as_str() {
+            "ask" => AgentMode::Ask,
+            "plan" => AgentMode::Plan,
+            "debug" => AgentMode::Debug,
+            "agent" => AgentMode::Agent,
+            _ => {
+                return (
+                    format!("unknown mode `{wanted_raw}`; use ask, plan, debug, or agent"),
+                    true,
+                );
+            }
+        };
+        let current = self.config.current_mode();
+        if wanted == current {
+            return (format!("Already in {} mode.", current.as_str()), false);
+        }
+        let summary = format!(
+            "Switch from {} to {}? {}",
+            current.as_str(),
+            wanted.as_str(),
+            reason
+        );
+        let Some(approver) = self.config.approver.as_ref() else {
+            return (
+                format!(
+                    "Suggested switching to {} mode ({reason}), but nobody can confirm it in this run. Stay in {}.",
+                    wanted.as_str(),
+                    current.as_str()
+                ),
+                true,
+            );
+        };
+        self.emit_state(
+            AgentRunState::WaitingForApproval,
+            Some(summary.clone()),
+            events,
+            &None,
+        );
+        let _ = events.send(AgentEvent::ApprovalRequested {
+            id: call.id.clone(),
+            name: "suggest_mode".into(),
+            summary: summary.clone(),
+        });
+        let request = ApprovalRequest {
+            id: call.id.clone(),
+            tool: "suggest_mode".into(),
+            summary,
+        };
+        let decision = tokio::select! {
+            decision = approver.approve(request) => decision,
+            () = cancelled(cancel.clone()) => Decision::Deny,
+        };
+        match decision {
+            Decision::Allow | Decision::AllowForRun => {
+                if let Ok(mut guard) = self.config.live_mode.lock() {
+                    *guard = wanted;
+                }
+                let _ = events.send(AgentEvent::ModeChanged { mode: wanted });
+                let _ = events.send(AgentEvent::Notice {
+                    text: format!("Switched to {} mode.", wanted.as_str()),
+                });
+                self.emit_state(AgentRunState::Thinking, Some(format!("Mode → {}", wanted.as_str())), events, &None);
+                (
+                    format!(
+                        "User confirmed the switch to {} mode. Continue in that mode.",
+                        wanted.as_str()
+                    ),
+                    false,
+                )
+            }
+            Decision::Deny => {
+                self.emit_state(AgentRunState::Thinking, None, events, &None);
+                (
+                    format!(
+                        "User stayed in {} mode. Do not retry suggest_mode for the same switch unless the task clearly changed.",
+                        current.as_str()
+                    ),
+                    false,
+                )
+            }
+        }
+    }
+
     async fn run_call(
         &self,
         call: &ToolCall,
@@ -982,17 +1177,115 @@ impl AgentLoop {
         state: &mut RunState,
         events: &broadcast::Sender<AgentEvent>,
     ) -> (String, bool) {
-        if !self.config.mode.allows(&call.name) {
-            return (format!("tool `{}` is not allowed in {} mode", call.name, self.config.mode.as_str()), true);
+        let mode_now = self.config.current_mode();
+        if call.name == "suggest_mode" {
+            return self.handle_suggest_mode(call, cancel, state, events).await;
+        }
+        if !mode_now.allows(&call.name) {
+            return (format!("tool `{}` is not allowed in {} mode", call.name, mode_now.as_str()), true);
         }
         let Some(tool) = self.tools.get(&call.name) else {
-            let known: Vec<String> = self.tools.definitions_for(self.config.mode).iter().filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned)).collect();
+            let known: Vec<String> = self.tools.definitions_for(mode_now).iter().filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned)).collect();
             return (format!("unknown tool `{}`; the tools are: {}", call.name, known.join(", ")), true);
         };
-        let arguments = self.resolve_arguments(call, &state.mentions);
+        let mut arguments = self.resolve_arguments(call, &state.mentions);
+        let mut hook_extra = serde_json::json!({});
+        let pre = self
+            .config
+            .hooks
+            .fire(
+                HookEvent::PreToolUse,
+                Some(&call.name),
+                HookRunner::tool_payload(&call.name, &arguments, serde_json::json!({
+                    "hook_event_name": HookEvent::PreToolUse.as_str(),
+                    "session_id": self.config.execution_id.to_string(),
+                })),
+            )
+            .await;
+        if pre.permission == HookPermission::Deny {
+            let reason = pre.user_message.unwrap_or_else(|| format!("blocked by preToolUse hook for `{}`", call.name));
+            let _ = self
+                .config
+                .hooks
+                .fire(
+                    HookEvent::PostToolUseFailure,
+                    Some(&call.name),
+                    HookRunner::tool_payload(
+                        &call.name,
+                        &arguments,
+                        serde_json::json!({
+                            "hook_event_name": HookEvent::PostToolUseFailure.as_str(),
+                            "error_message": reason,
+                        }),
+                    ),
+                )
+                .await;
+            return (reason, true);
+        }
+        if let Some(msg) = pre.agent_message {
+            let _ = events.send(AgentEvent::Notice { text: msg });
+        }
+        if let Some(updated) = pre.updated_input {
+            arguments = updated;
+        }
+        if let Some(ctx) = pre.additional_context {
+            hook_extra = serde_json::json!({ "pre_context": ctx });
+        }
+        if call.name == "run_terminal_cmd" || call.name == "run_terminal" {
+            if let Some(cmd) = shell_command_from_args(&arguments) {
+                let shell = self
+                    .config
+                    .hooks
+                    .fire(
+                        HookEvent::BeforeShellExecution,
+                        Some(cmd),
+                        serde_json::json!({
+                            "hook_event_name": HookEvent::BeforeShellExecution.as_str(),
+                            "command": cmd,
+                            "session_id": self.config.execution_id.to_string(),
+                        }),
+                    )
+                    .await;
+                if shell.permission == HookPermission::Deny {
+                    return (shell.user_message.unwrap_or_else(|| "blocked by beforeShellExecution hook".into()), true);
+                }
+            }
+        }
+        if call.name.starts_with("mcp__") {
+            let mcp = self
+                .config
+                .hooks
+                .fire(
+                    HookEvent::BeforeMcpExecution,
+                    Some(&call.name),
+                    HookRunner::tool_payload(&call.name, &arguments, serde_json::json!({
+                        "hook_event_name": HookEvent::BeforeMcpExecution.as_str(),
+                    })),
+                )
+                .await;
+            if mcp.permission == HookPermission::Deny {
+                return (mcp.user_message.unwrap_or_else(|| "blocked by beforeMCPExecution hook".into()), true);
+            }
+        }
+
         let verdict = evaluate(&call.name, &arguments, &self.config.permissions, &self.config.workspace_root);
         if let Verdict::Deny(reason) = &verdict {
-            return (reason.clone(), true);
+            // Soft for read-only tools: red Deny stalls text-protocol models that keep retrying.
+            let soft = matches!(
+                call.name.as_str(),
+                "read_file"
+                    | "list_dir"
+                    | "search"
+                    | "find_files"
+                    | "codebase_search"
+                    | "read_skill"
+                    | "list_skills"
+                    | "graphify_query"
+                    | "read_diagnostics"
+                    | "web_fetch"
+                    | "web_search"
+            );
+            return (reason.clone(), !soft);
         }
 
         let mut call_cx = cx.clone();
@@ -1063,19 +1356,71 @@ impl AgentLoop {
         }
 
         let tool_timeout = tool.timeout();
-        let outcome = match tokio::time::timeout(tool_timeout, tool.call(arguments, &call_cx)).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(error)) => ToolOutcome::err(error.to_string()),
-            Err(_) => ToolOutcome::err(format!("tool `{}` timed out after {}s", call.name, tool_timeout.as_secs())),
+        // Cancel must abort in-flight tools (shell, MCP, long reads), not wait for timeout.
+        let outcome = tokio::select! {
+            result = tokio::time::timeout(tool_timeout, tool.call(arguments.clone(), &call_cx)) => match result {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(error)) => ToolOutcome::err(error.to_string()),
+                Err(_) => ToolOutcome::err(format!("tool `{}` timed out after {}s", call.name, tool_timeout.as_secs())),
+            },
+            () = cancelled(cancel.clone()) => {
+                return (format!("tool `{}` cancelled", call.name), true);
+            }
         };
         if !outcome.is_error && FILE_WRITE_TOOLS.contains(&call.name.as_str()) {
             state.wrote = true;
+            let _ = self
+                .config
+                .hooks
+                .fire(
+                    HookEvent::AfterFileEdit,
+                    Some("Write"),
+                    HookRunner::tool_payload(
+                        &call.name,
+                        &arguments,
+                        serde_json::json!({
+                            "hook_event_name": HookEvent::AfterFileEdit.as_str(),
+                        }),
+                    ),
+                )
+                .await;
         }
-        if is_untrusted_source(&call.name) {
-            (fence(&call.name, &outcome.content), outcome.is_error)
+        let post_event = if outcome.is_error {
+            HookEvent::PostToolUseFailure
         } else {
-            (outcome.content, outcome.is_error)
+            HookEvent::PostToolUse
+        };
+        let post = self
+            .config
+            .hooks
+            .fire(
+                post_event,
+                Some(&call.name),
+                HookRunner::tool_payload(
+                    &call.name,
+                    &arguments,
+                    serde_json::json!({
+                        "hook_event_name": post_event.as_str(),
+                        "tool_output": outcome.content.chars().take(8_000).collect::<String>(),
+                        "is_error": outcome.is_error,
+                        "pre_context": hook_extra.get("pre_context").cloned().unwrap_or(serde_json::Value::Null),
+                    }),
+                ),
+            )
+            .await;
+        if let Some(msg) = post.agent_message.or(post.user_message) {
+            let _ = events.send(AgentEvent::Notice { text: msg });
         }
+        let mut content = if is_untrusted_source(&call.name) {
+            fence(&call.name, &outcome.content)
+        } else {
+            outcome.content
+        };
+        if let Some(ctx) = post.additional_context {
+            content.push_str("\n\n");
+            content.push_str(&ctx);
+        }
+        (content, outcome.is_error)
     }
 
     fn finish(
@@ -1105,8 +1450,38 @@ impl AgentLoop {
             AgentRunState::Completed
         };
         self.emit_state(terminal_state, None, events, &state.traces);
-        let outcome = LoopOutcome { messages, steps, cancelled };
+        let outcome = LoopOutcome { messages: messages.clone(), steps, cancelled };
         let _ = events.send(AgentEvent::Done { outcome: outcome.clone() });
+        let hooks = self.config.hooks.clone();
+        let exec_id = self.config.execution_id.to_string();
+        let reply = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant)
+            .map(|m| m.plain_text())
+            .unwrap_or_default();
+        let status = if cancelled { "cancelled" } else { "completed" };
+        tokio::spawn(async move {
+            let payload = |event: HookEvent, extra: serde_json::Value| {
+                let mut map = serde_json::Map::new();
+                map.insert("hook_event_name".into(), serde_json::json!(event.as_str()));
+                map.insert("session_id".into(), serde_json::json!(exec_id.clone()));
+                map.insert("status".into(), serde_json::json!(status));
+                if let Some(obj) = extra.as_object() {
+                    for (k, v) in obj {
+                        map.insert(k.clone(), v.clone());
+                    }
+                }
+                serde_json::Value::Object(map)
+            };
+            let _ = hooks
+                .fire(HookEvent::AfterAgentResponse, None, payload(HookEvent::AfterAgentResponse, serde_json::json!({ "text": reply })))
+                .await;
+            let _ = hooks
+                .fire(HookEvent::Stop, None, payload(HookEvent::Stop, serde_json::json!({ "loop_count": 0 })))
+                .await;
+            let _ = hooks.fire(HookEvent::SessionEnd, None, payload(HookEvent::SessionEnd, serde_json::json!({}))).await;
+        });
         outcome
     }
 

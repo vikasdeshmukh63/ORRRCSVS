@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use agent_core::{
     AgentEvent, AgentLoop, AgentMode, AgentSettings, ApprovalRequest, Approver, ChangeTracker, ContextAssembler, Decision, LoopConfig, Message, MockProvider,
-    OpenAiCompatibleProvider, Provider, Role, ToolRegistry, TurnHints,
+    Provider, Role, ToolRegistry, TurnHints,
 };
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -62,6 +62,7 @@ enum ModeArg {
     Agent,
     Plan,
     Debug,
+    Port,
 }
 
 impl From<ModeArg> for AgentMode {
@@ -71,6 +72,7 @@ impl From<ModeArg> for AgentMode {
             ModeArg::Agent => AgentMode::Agent,
             ModeArg::Plan => AgentMode::Plan,
             ModeArg::Debug => AgentMode::Debug,
+            ModeArg::Port => AgentMode::Port,
         }
     }
 }
@@ -106,6 +108,12 @@ async fn system_prompt(workspace: &std::path::Path, token_budget: usize, mode: A
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Repo-root / cwd `.env` (does not override vars already set in the shell).
+    let _ = dotenvy::dotenv();
+    if let Ok(cwd) = std::env::current_dir() {
+        let _ = dotenvy::from_path(cwd.join(".env"));
+        let _ = dotenvy::from_path(cwd.join("..").join(".env"));
+    }
     let args = Args::parse();
     let workspace = args
         .workspace
@@ -113,6 +121,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| std::env::current_dir().expect("cwd"))
         .canonicalize()
         .context("resolve workspace")?;
+    let _ = dotenvy::from_path(workspace.join(".env"));
 
     let mut settings = if args.mock {
         AgentSettings { model: "mock".into(), ..AgentSettings::default() }
@@ -139,17 +148,14 @@ async fn main() -> Result<()> {
     let provider: Arc<dyn Provider> = if args.mock {
         Arc::new(MockProvider { model: settings.model.clone() })
     } else {
-        Arc::new(OpenAiCompatibleProvider::new(
-            settings.api_base_url.clone(),
-            settings.model.clone(),
-            settings.api_key_from_env(),
-        ))
+        // Honors local/self-hosted: no OpenAI tools payload; Orca runs tools in-app.
+        settings.build_provider(settings.api_key_from_env())
     };
 
     let mut config = LoopConfig::new(&workspace);
-    config.mode = args.mode.into();
+    config.set_mode(args.mode.into());
     config.model = settings.model.clone();
-    config.max_steps = settings.max_steps;
+    config.max_steps = settings.effective_max_steps(&workspace);
     config.terminal_approved = args.approve_terminal;
     config.path_policy = settings.path_policy.clone();
     config.permissions = settings.permissions.clone();
@@ -172,7 +178,7 @@ async fn main() -> Result<()> {
     }
 
     eprintln!("orca-agent REPL — workspace {}", workspace.display());
-    eprintln!("mode={} model={}  (commands: /ask /agent /plan /debug /quit)", AgentMode::from(args.mode).as_str(), settings.model);
+    eprintln!("mode={} model={}  (commands: /ask /agent /plan /debug /port /quit)", AgentMode::from(args.mode).as_str(), settings.model);
     let mut mode = AgentMode::from(args.mode);
     loop {
         eprint!("> ");
@@ -207,13 +213,18 @@ async fn main() -> Result<()> {
                 eprintln!("mode=debug");
                 continue;
             }
+            "/port" => {
+                mode = AgentMode::Port;
+                eprintln!("mode=port");
+                continue;
+            }
             _ => {}
         }
         // Rebuild loop config for mode switches without rebuilding the provider.
         let mut turn_config = LoopConfig::new(&workspace);
-        turn_config.mode = mode;
+        turn_config.set_mode(mode);
         turn_config.model = settings.model.clone();
-        turn_config.max_steps = settings.max_steps;
+        turn_config.max_steps = settings.effective_max_steps(&workspace);
         turn_config.terminal_approved = args.approve_terminal;
         turn_config.path_policy = settings.path_policy.clone();
         turn_config.permissions = settings.permissions.clone();
@@ -225,11 +236,7 @@ async fn main() -> Result<()> {
             if args.mock {
                 Arc::new(MockProvider { model: settings.model.clone() }) as Arc<dyn Provider>
             } else {
-                Arc::new(OpenAiCompatibleProvider::new(
-                    settings.api_base_url.clone(),
-                    settings.model.clone(),
-                    settings.api_key_from_env(),
-                )) as Arc<dyn Provider>
+                settings.build_provider(settings.api_key_from_env())
             },
             ToolRegistry::mvp(),
             turn_config,
@@ -410,6 +417,7 @@ fn print_human(event: &AgentEvent) {
         AgentEvent::Todos { items } => eprintln!("todo:
 {}", agent_core::todo_markdown(items)),
         AgentEvent::Error { message } => eprintln!("error: {message}"),
+        AgentEvent::ModeChanged { mode } => eprintln!("mode → {}", mode.as_str()),
         AgentEvent::Assistant { .. }
         | AgentEvent::Done { .. }
         | AgentEvent::ContextUsage { .. }

@@ -13,6 +13,8 @@ agent-command-center = { path = "../agent-command-center" }
 agent-computer = { path = "../agent-computer" }
 agent-core = { path = "../agent-core" }
 agent-orch = { path = "../agent-orch" }
+agent-provider = { path = "../agent-provider" }
+agent-provider-yepapi = { path = "../agent-provider-yepapi" }
 agent-queue = { path = "../agent-queue" }
 agent-recovery = { path = "../agent-recovery" }
 agent-registry = { path = "../agent-registry" }

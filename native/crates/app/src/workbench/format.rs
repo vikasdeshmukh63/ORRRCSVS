@@ -58,6 +58,15 @@ pub(super) struct ModelKey {
     path: PathBuf,
 }
 
+impl ModelKey {
+    pub(super) fn file(path: PathBuf) -> Self {
+        Self {
+            scheme: "file".into(),
+            path,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Formatting {
     on_type: Option<OnType>,

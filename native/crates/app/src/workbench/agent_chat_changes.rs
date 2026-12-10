@@ -8,11 +8,14 @@
 //! The data lives in `agent_core::ChangeTracker`; the app only keeps a cached list so a render never diffs files.
 
 use agent_core::{ChangeKind, Decision};
-use gpui::{Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Rgba, SharedString, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::agent_chat::ChatLine;
+use super::agent_chat::{AgentChatMode, ChatLine};
 use crate::diff_editor::Side;
 use crate::editor::{TextDocument, uri_value};
 use crate::notifications::{Notification, Severity};
@@ -158,6 +161,7 @@ impl Workbench {
     }
 
     /// "N files changed" with Keep / Undo, above the composer. None while the agent has changed nothing.
+    /// Collapsed by default (summary row only); expands into a max-height scrollable list.
     pub(super) fn render_agent_changes(&self, fg: Rgba, muted: Rgba, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let list = &self.agent_chat.change_list;
         if list.is_empty() {
@@ -165,7 +169,74 @@ impl Workbench {
         }
         let (added, removed) = self.diff_colors();
         let (total_added, total_removed) = list.iter().fold((0, 0), |(a, r), change| (a + change.added, r + change.removed));
-        let heading = format!("{} file{} changed", list.len(), if list.len() == 1 { "" } else { "s" });
+        let heading = format!("{} File{}", list.len(), if list.len() == 1 { "" } else { "s" });
+        let expanded = self.agent_chat.changes_expanded;
+        let review_bg = self.color("button.background");
+        let review_fg = self.color("button.foreground");
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("orca-agent-changes-toggle")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(self.color("toolbar.hoverBackground")))
+                    .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 12., 11., muted))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(fg).child(heading))
+                    .child(div().text_size(px(11.)).text_color(added).child(format!("+{total_added}")))
+                    .child(div().text_size(px(11.)).text_color(removed).child(format!("-{total_removed}")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|workbench, _: &MouseDownEvent, _, cx| {
+                            workbench.agent_chat.changes_expanded = !workbench.agent_chat.changes_expanded;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(self.agent_mini_button("agent-undo-all", "Undo All", |workbench, _, cx| workbench.agent_undo_all(cx), cx))
+            .child(self.agent_mini_button("agent-keep-all", "Keep All", |workbench, _, cx| workbench.agent_keep_all(cx), cx))
+            .child(
+                div()
+                    .id("agent-review-multi-diff")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .bg(review_bg)
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(review_fg)
+                    .cursor_pointer()
+                    .child("Review")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|workbench, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            workbench.agent_open_multi_diff(window, cx);
+                        }),
+                    ),
+            );
+
+        if !expanded {
+            // Cursor-style flat context strip (no heavy bordered card).
+            return Some(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .child(header)
+                    .into_any_element(),
+            );
+        }
 
         let mut rows = Vec::new();
         for change in list.iter().take(MAX_LISTED_FILES) {
@@ -318,38 +389,135 @@ impl Workbench {
         Some(
             div()
                 .flex_none()
+                .w_full()
+                .px(px(12.))
+                .py(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .max_h(px(200.))
+                .child(header)
+                .child({
+                    let scroll = self.agent_chat.changes_scroll.clone();
+                    div()
+                        .id("orca-agent-changes-scroll")
+                        .w_full()
+                        .min_h_0()
+                        .max_h(px(150.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(self.color("input.border"))
+                        .bg(self.color("input.background"))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .on_scroll_wheel(cx.listener(|_, _: &gpui::ScrollWheelEvent, _, cx| {
+                            cx.stop_propagation();
+                        }))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(rows)
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Pre-submit mode switch confirmation (Ask / Plan / Debug / Agent).
+    pub(super) fn render_agent_mode_suggest(&self, fg: Rgba, muted: Rgba, code_bg: Rgba, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pending = self.agent_chat.pending_mode_suggest.as_ref()?;
+        let suggested = AgentChatMode::from_core(pending.suggestion.mode);
+        let current = self.agent_chat.mode;
+        let reason = pending.suggestion.reason.clone();
+        let title = format!("Switch to {} Mode?", suggested.label());
+        let note = format!("{} Currently in {}.", reason, current.label());
+        Some(
+            div()
+                .flex_none()
                 .mx(px(10.))
                 .mt(px(6.))
                 .px(px(8.))
-                .py(px(6.))
+                .py(px(8.))
                 .rounded(px(8.))
                 .border_1()
-                .border_color(self.color("input.border"))
+                .border_color(self.color("focusBorder"))
                 .bg(self.color("input.background"))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(6.))
+                .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(title))
+                .child(div().text_size(px(11.)).text_color(muted).child(note))
                 .child(
                     div()
                         .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(div().flex_1().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(heading))
-                        .child(div().text_size(px(11.)).text_color(added).child(format!("+{total_added}")))
-                        .child(div().text_size(px(11.)).text_color(removed).child(format!("-{total_removed}")))
-                        .child(self.agent_mini_button(
-                            "agent-review-multi-diff",
-                            "Review all",
-                            |workbench, window, cx| workbench.agent_open_multi_diff(window, cx),
-                            cx,
-                        ))
-                        .child(self.agent_mini_button("agent-undo-all", "Undo all", |workbench, _, cx| workbench.agent_undo_all(cx), cx))
-                        .child(self.agent_mini_button("agent-keep-all", "Keep all", |workbench, _, cx| workbench.agent_keep_all(cx), cx)),
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .bg(code_bg)
+                        .text_size(px(11.))
+                        .text_color(fg)
+                        .child(SharedString::from(format!("Suggested: {}", suggested.label()))),
                 )
-                .children(rows)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(self.agent_mini_button("agent-mode-switch", "Switch", {
+                            let mode = suggested;
+                            move |workbench, window, cx| workbench.agent_resolve_mode_suggest(Some(mode), window, cx)
+                        }, cx))
+                        .child(self.agent_mini_button("agent-mode-stay", "Stay", |workbench, window, cx| {
+                            workbench.agent_resolve_mode_suggest(None, window, cx)
+                        }, cx))
+                        .child(div().text_size(px(10.5)).text_color(muted).child("Or:"))
+                        .child(self.agent_mini_button("agent-mode-ask", "Ask", |workbench, window, cx| {
+                            workbench.agent_resolve_mode_suggest(Some(AgentChatMode::Ask), window, cx)
+                        }, cx))
+                        .child(self.agent_mini_button("agent-mode-plan", "Plan", |workbench, window, cx| {
+                            workbench.agent_resolve_mode_suggest(Some(AgentChatMode::Plan), window, cx)
+                        }, cx))
+                        .child(self.agent_mini_button("agent-mode-debug", "Debug", |workbench, window, cx| {
+                            workbench.agent_resolve_mode_suggest(Some(AgentChatMode::Debug), window, cx)
+                        }, cx))
+                        .child(self.agent_mini_button("agent-mode-agent", "Agent", |workbench, window, cx| {
+                            workbench.agent_resolve_mode_suggest(Some(AgentChatMode::Agent), window, cx)
+                        }, cx)),
+                )
                 .into_any_element(),
         )
+    }
+
+    pub(super) fn agent_resolve_mode_suggest(
+        &mut self,
+        switch_to: Option<AgentChatMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.agent_chat.pending_mode_suggest.take() else {
+            cx.notify();
+            return;
+        };
+        if let Some(mode) = switch_to {
+            self.agent_chat.mode = mode;
+            self.agent_chat.orca.set_role(mode.label());
+            self.agent_chat.lines.push(super::agent_chat::ChatLine {
+                role: "system".into(),
+                text: format!("Switched to {} Mode.", mode.label()).into(),
+                ..Default::default()
+            });
+        } else {
+            self.agent_chat.lines.push(super::agent_chat::ChatLine {
+                role: "system".into(),
+                text: format!("Stayed in {} Mode.", self.agent_chat.mode.label()).into(),
+                ..Default::default()
+            });
+        }
+        self.agent_chat.status = SharedString::default();
+        cx.notify();
+        self.start_agent_run(pending.prompt, window, cx);
     }
 
     /// The question shown while the loop waits to run a command.
@@ -357,6 +525,7 @@ impl Workbench {
         let pending = self.agent_chat.pending_approval.as_ref()?;
         let command: String = pending.request.summary.chars().take(600).collect();
         let (title, note) = match pending.request.tool.as_str() {
+            "suggest_mode" => ("Switch mode?", "The agent wants a different mode for this task. Confirm to switch, or Deny to stay."),
             "web_fetch" => ("Fetch this page?", "Orca downloads it and reads the text."),
             "web_search" => ("Search the web?", "Orca sends this search to DuckDuckGo and reads the results."),
             "git_write" => ("Run this Git operation?", "Orca runs this local Git command in the workspace (never force-pushes)."),
@@ -403,6 +572,52 @@ impl Workbench {
         )
     }
 
+    /// Format Document (Silent) after an agent write, then refresh the change tracker `after` snapshot.
+    pub(super) fn agent_format_after_write(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let home = self.agent_user_home(cx);
+        let settings = agent_core::AgentSettings::load(&home);
+        if !settings.format_on_write {
+            return;
+        }
+        let Some(root) = self.agent_workspace_root() else {
+            return;
+        };
+        let abs = root.join(rel_path);
+        if !abs.is_file() {
+            return;
+        }
+        // Skip binary-ish extensions.
+        let ext = abs.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        const SKIP: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "exe", "dll", "wasm", "bin"];
+        if SKIP.contains(&ext.as_str()) {
+            return;
+        }
+        let key = super::format::ModelKey::file(abs.clone());
+        // Prefer an already-open clean buffer; otherwise open so a formatter can run.
+        if let Some(editor) = self.editors.model("file", &abs) {
+            if editor.is_dirty() {
+                return;
+            }
+        } else {
+            self.open_file(abs.clone(), false, window, cx);
+        }
+        let format = self.format_document_with_selected_provider(key, super::format::Mode::Silent, window.window_handle(), cx);
+        let path_for_tracker = rel_path.to_owned();
+        let abs_for_read = abs;
+        cx.spawn(async move |workbench, cx| {
+            format.await;
+            let Ok(formatted) = std::fs::read_to_string(&abs_for_read) else {
+                return;
+            };
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.agent_chat.changes.record(&path_for_tracker, None, Some(formatted));
+                workbench.agent_refresh_changes();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn agent_resolve_approval(&mut self, decision: Decision, cx: &mut Context<Self>) {
         if let Some(pending) = self.agent_chat.pending_approval.take() {
             pending.resolve(decision);
@@ -412,9 +627,18 @@ impl Workbench {
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
+        let was_running = self.agent_chat.cancel.is_some()
+            || super::agent_chat::agent_running_latch()
+            || self.agent_chat.run_state.is_active();
+        if !was_running {
+            cx.notify();
+            return;
+        }
         if let Some(pause) = &self.agent_chat.pause {
             pause.resume();
         }
+        // Invalidate this turn so late worker events cannot revive "Running".
+        self.agent_chat.turn_epoch = self.agent_chat.turn_epoch.wrapping_add(1);
         // Signal the worker, then drop the UI handles immediately so Stop feels instant.
         if let Some(cancel) = self.agent_chat.cancel.take() {
             let _ = cancel.send(true);
@@ -442,9 +666,7 @@ impl Workbench {
         }
         self.agent_chat.status = "Stopped".into();
         self.agent_chat.run_state = agent_core::AgentRunState::Cancelled;
-        self.agent_chat.orca.on_paused();
-        let orca_gen = self.agent_chat.orca.generation();
-        self.schedule_orca_settle(orca_gen, std::time::Duration::from_millis(1600), cx);
+        self.agent_chat.orca.force_idle();
         self.scroll_agent_chat_to_bottom();
         cx.notify();
     }

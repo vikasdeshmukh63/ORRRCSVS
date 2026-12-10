@@ -411,6 +411,8 @@ impl Workbench {
         context.extend(self.context_keys.clone());
         // update.ts CONTEXT_UPDATE_STATE.
         context.insert("updateState".into(), json!(self.update_state.type_name()));
+        // Orca Agent: Esc → stopAgent while a foreground turn is live (panel or editor focus).
+        context.insert("orcaAgentTurnActive".into(), json!(self.agent_chat.turn_active()));
         // update.ts MAJOR_MINOR_UPDATE_AVAILABLE, set while an update is ready.
         if let crate::update::State::Ready { update, .. } = &self.update_state {
             let current = crate::product::display_version();
@@ -551,6 +553,7 @@ impl Workbench {
             self.code_lens_context(&mut context);
             self.standalone_color_picker_context(&mut context, window);
             self.inline_completions_context(&mut context);
+            context.insert("orcaInlineCompleteVisible".into(), json!(self.agent_chat.pending_inline_ghost.is_some()));
             self.inlay_hints_accessibility_context(&mut context);
             self.rename_context(&mut context);
             self.format_context(&mut context);

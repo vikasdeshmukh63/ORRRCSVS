@@ -596,6 +596,7 @@ impl Workbench {
         for (idx, preset) in self.agent_chat.presets.iter().cloned().enumerate() {
             let preset_chat = preset.clone();
             let preset_bg = preset.clone();
+            let preset_orch = preset.clone();
             items.push(
                 div()
                     .id(("orca-preset-card", idx))
@@ -686,6 +687,40 @@ impl Workbench {
                                                 }
                                                 let _ = workbench.update_in(cx, |wb, win, cx| {
                                                     wb.start_background_agent_run(task, mode, win, cx);
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("orca-preset-orch", idx))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(Rgba { a: 0.6, ..border })
+                                    .text_size(px(11.))
+                                    .text_color(fg)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(self.color("list.hoverBackground")))
+                                    .child("Orchestrate")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            let mut input = QuickInput::new(0, Kind::InputBox);
+                                            input.prompt = Some(format!("{} (Supervisor)", preset_orch.name).into());
+                                            input.input_box.value = preset_orch.starter_prompt.clone();
+                                            let reply = workbench.ask_input(input, window, cx);
+                                            cx.spawn_in(window, async move |workbench, cx| {
+                                                let Ok(Ok(Value::String(goal))) = reply.await else { return };
+                                                if goal.trim().is_empty() {
+                                                    return;
+                                                }
+                                                let _ = workbench.update_in(cx, |wb, win, cx| {
+                                                    wb.start_supervisor_run(goal, win, cx);
                                                 });
                                             })
                                             .detach();

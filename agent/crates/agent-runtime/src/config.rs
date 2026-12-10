@@ -64,7 +64,7 @@ impl AgentOsConfig {
             model: "mock".into(),
             use_mock_provider: true,
             record_traces: true,
-            max_steps: 16,
+            max_steps: 96,
         }
     }
 

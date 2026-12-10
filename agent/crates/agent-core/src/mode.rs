@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Ask = read-only tools; Agent = edits and terminal (with policy); Plan = propose then wait;
-/// Debug = root-cause investigation, targeted fix, and verification (with policy).
+/// Debug = root-cause investigation, targeted fix, and verification (with policy);
+/// Port = VSRustium/ORRRCSVS port-maintainer mode (ledger / ARCHITECTURE / 1:1 rules).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentMode {
@@ -10,6 +11,7 @@ pub enum AgentMode {
     Agent,
     Plan,
     Debug,
+    Port,
 }
 
 impl AgentMode {
@@ -19,18 +21,19 @@ impl AgentMode {
             Self::Agent => "agent",
             Self::Plan => "plan",
             Self::Debug => "debug",
+            Self::Port => "port",
         }
     }
 
     pub fn is_write_capable(self) -> bool {
-        matches!(self, Self::Agent | Self::Debug)
+        matches!(self, Self::Agent | Self::Debug | Self::Port)
     }
 
     /// Whether the tool may run in this mode without an extra confirmation gate.
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::Ask => READ_TOOLS.contains(&tool_name),
-            Self::Agent | Self::Debug => true,
+            Self::Agent | Self::Debug | Self::Port => true,
             // Plan may read and search; anything that writes, runs commands or reaches an external server waits for the user to leave Plan.
             Self::Plan => !WRITE_TOOLS.contains(&tool_name) && !is_external_tool(tool_name),
         }
@@ -65,6 +68,9 @@ pub const READ_TOOLS: &[&str] = &[
     "todo_write",
     "memory_search",
     "echo",
+    "suggest_mode",
+    "list_skills",
+    "read_skill",
 ];
 
 /// Tools that change files or run commands.

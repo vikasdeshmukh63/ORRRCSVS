@@ -196,7 +196,7 @@ impl Workbench {
             .child(summary)
             .child(bar)
             .child(div().flex().flex_col().gap(px(6.)).children(rows))
-            .child(div().text_size(px(10.)).text_color(muted).child("Estimated at about 4 characters per token. Set context_window in orca-agent.json to the model's real window."));
+            .child(div().text_size(px(10.)).text_color(muted).child("Estimated at about 4 characters per token. Use Agent Settings → Model → Context Window (Detect) so this matches the model."));
         Some(card.into_any_element())
     }
 }

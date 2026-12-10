@@ -18,7 +18,10 @@ agent-core = { path = "../../../agent/crates/agent-core" }
 agent-mcp = { path = "../../../agent/crates/agent-mcp" }
 agent-memory = { path = "../../../agent/crates/agent-memory" }
 agent-orch = { path = "../../../agent/crates/agent-orch" }
+agent-provider = { path = "../../../agent/crates/agent-provider" }
+agent-provider-yepapi = { path = "../../../agent/crates/agent-provider-yepapi" }
 agent-runtime = { path = "../../../agent/crates/agent-runtime" }
+dotenvy = "0.15"
 ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true

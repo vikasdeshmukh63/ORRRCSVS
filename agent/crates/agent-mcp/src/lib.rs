@@ -16,7 +16,9 @@ mod client;
 mod config;
 
 pub use client::{CallOutcome, McpClient, McpError, PROTOCOL_VERSION, RemoteTool};
-pub use config::{McpConfig, ServerSpec, Transport, load_config, parse_config};
+pub use config::{
+    McpConfig, McpServerListing, ServerSpec, Transport, list_servers, load_config, parse_config, set_server_enabled,
+};
 
 /// Longest wait for one server to start, handshake and list its tools.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);

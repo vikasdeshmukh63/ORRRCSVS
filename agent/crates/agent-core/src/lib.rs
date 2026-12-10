@@ -14,11 +14,13 @@ mod context;
 mod context_usage;
 mod diff;
 mod error;
+mod hooks;
 mod host;
 mod indexer;
 mod loop_;
 mod mentions;
 mod mode;
+mod mode_suggest;
 mod models;
 mod permissions;
 mod policy;
@@ -27,6 +29,7 @@ mod replay;
 mod runtime;
 mod session;
 mod settings;
+mod skills;
 mod sse;
 mod text_edit;
 mod tool_calls;
@@ -42,13 +45,23 @@ pub use context::{AssembledContext, ContextAssembler, ContextSource, TurnHints, 
 pub use context_usage::{ContextUsage, UsageCategory, default_context_window, estimate_tokens, measure as measure_context};
 pub use diff::{DiffHunk, DiffStats, diff_hunks, diff_stats, select_hunk_text, unified_diff};
 pub use error::{AgentError, AgentResult};
+pub use hooks::{
+    HookConfig, HookDecision, HookDefinition, HookEvent, HookPermission, HookRunner, shell_command_from_args,
+};
 pub use host::{DiagnosticSeverity, HostDiagnostic, IdeHostBridge, SnapshotHostBridge};
 pub use indexer::{IgnoreMatcher, IndexedChunk, IndexedFile, WorkspaceIndex, chunk_source_file};
 pub use loop_::{AgentEvent, AgentLoop, LoopConfig, LoopOutcome};
 pub use mentions::{format_attachments, load_mentions, parse_at_paths, MentionAttachment};
 pub use mode::{AgentMode, EXTERNAL_TOOL_PREFIX, READ_TOOLS, WRITE_TOOLS, is_external_tool};
-pub use models::{list_provider_models, parse_openai_models, ModelList};
-pub use permissions::{PermissionPolicy, Verdict, escapes_workspace, evaluate as evaluate_permission, host_of, package_install};
+pub use mode_suggest::{ModeSuggestion, suggest_mode};
+pub use models::{
+    list_provider_models, normalize_chat_model_id, ollama_native_root, parse_ollama_context_length, parse_openai_models,
+    probe_model_context_window, refine_provider_models, ModelList,
+};
+pub use permissions::{
+    ApprovalMode, AutoRunInstructions, PermissionPolicy, Verdict, escapes_workspace, evaluate as evaluate_permission,
+    host_of, mcp_allowlisted, package_install,
+};
 pub use policy::{PathPolicy, ProtectedAction};
 pub use replay::{canonical_trace, read_trace};
 pub use untrusted::{NOTE as UNTRUSTED_NOTE, TAG as UNTRUSTED_TAG, fence as fence_untrusted, is_untrusted_source};
@@ -61,14 +74,21 @@ pub use session::{
     AgentPreset, Session, SessionId, SessionStatus, SessionSummary, ThreadStore, TimelineEntry, TimelineKind,
     builtin_presets, load_presets, now_unix_ms,
 };
-pub use settings::{AgentSettings, ProviderKind};
+pub use settings::{
+    default_max_steps, max_steps_ceiling, normalize_openai_compatible_base_url, scale_max_steps_for_workspace, AgentSettings,
+    ProviderKind, SourceControlSettings,
+};
+pub use skills::{
+    SkillEntry, SkillLibraries, discover_local_skills, find_local_skill_path, github_raw_url, host_skill_roots,
+    load_skill_text, parse_skill_frontmatter, skill_roots, skills_prompt_section,
+};
 pub use sse::{AnthropicStreamAssembler, OpenAiStreamAssembler, SseDecoder, SseFrame};
 pub use text_edit::{CodeEdit, TextAction, TextEdit, TextToolCall, parse_text_actions, parse_text_edits, protocol_prompt, strip_actions};
 pub use tool_calls::{announces_action, attempted_tool_call, calls_from_value, recover_tool_calls};
 pub use tools::{
     AliasTool, AnalyzeImportsTool, ApplyPatchArgs, ApplyPatchTool, CodebaseSearchArgs, CodebaseSearchTool, DeleteFileArgs, DeleteFileTool, LastEdit, ReapplyArgs, ReapplyTool,
     SearchReplaceArgs, SearchReplaceTool, TodoItem, TodoWriteTool, WebSearchArgs, WebSearchTool, todo_markdown, EchoTool, EditFileArgs, EditFileTool, FindFilesArgs, FindFilesTool, FindReferencesTool, FindSymbolTool, GitTool, GitWriteTool, GraphifyQueryArgs,
-    GraphifyQueryTool, ListDirArgs, ListDirTool, MoveFileArgs, MoveFileTool, ReadDiagnosticsTool, ReadFileArgs, ReadFileTool, RunTerminalArgs, RunTerminalTool, SearchArgs, SearchTool, Tool,
+    GraphifyQueryTool, ListDirArgs, ListDirTool, ListSkillsArgs, ListSkillsTool, MoveFileArgs, MoveFileTool, ReadDiagnosticsTool, ReadFileArgs, ReadFileTool, ReadSkillArgs, ReadSkillTool, RunTerminalArgs, RunTerminalTool, SearchArgs, SearchTool, SuggestModeTool, Tool,
     ToolContext, ToolError, ToolOutcome, ToolRegistry, WebFetchArgs, WebFetchTool, WriteFileTool,
 };
 pub use types::{ContentPart, Message, Role, ToolCall, ToolResultMessage};

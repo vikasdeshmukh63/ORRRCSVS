@@ -167,19 +167,35 @@ fn parse_mock_script(user: &str) -> (String, Option<Vec<ToolCall>>) {
 /// OpenAI Chat Completions–compatible HTTP provider (OpenAI, Ollama `/v1`, etc.).
 ///
 /// The API key is held in memory only; construct from `AgentSettings::api_key_from_env()`.
+///
+/// When `native_tools` is false (typical for self-hosted vLLM/Ollama without tool parsers),
+/// chat requests never include OpenAI `tools` / `tool_choice` — the AgentLoop uses Orca's
+/// in-app text tool protocol instead.
 pub struct OpenAiCompatibleProvider {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
+    /// When false, never send OpenAI function-calling schemas to the server.
+    pub native_tools: bool,
     client: reqwest::Client,
 }
 
 impl OpenAiCompatibleProvider {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>, api_key: Option<String>) -> Self {
+        Self::with_native_tools(base_url, model, api_key, true)
+    }
+
+    pub fn with_native_tools(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        api_key: Option<String>,
+        native_tools: bool,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             api_key,
             model: model.into(),
+            native_tools,
             client: reqwest::Client::new(),
         }
     }
@@ -188,12 +204,18 @@ impl OpenAiCompatibleProvider {
 #[async_trait]
 impl Provider for OpenAiCompatibleProvider {
     async fn complete(&self, request: ChatRequest) -> AgentResult<BoxStream<'static, AgentResult<ProviderStream>>> {
-        let model = if request.model.is_empty() { self.model.clone() } else { request.model.clone() };
+        let raw = if request.model.is_empty() { self.model.as_str() } else { request.model.as_str() };
+        // Gemini native catalogs use `models/…`; OpenAI-compatible chat wants the bare id.
+        let model = raw.trim().strip_prefix("models/").unwrap_or(raw.trim()).to_owned();
+        if model.to_ascii_lowercase().contains("antigravity") {
+            return Err(AgentError::Provider(
+                "model `antigravity-*` is not a multiturn chat model. Pick gemini-2.5-flash (or another Gemini chat id) in Agent Settings.".into(),
+            ));
+        }
         let messages: Vec<Value> = request.messages.iter().map(to_openai_message).collect();
-        // Ollama (and some local gateways) 400 when `tools` is sent for models without tool support.
-        // Omit tools when empty; if the API still rejects tools, retry once without them.
-        let with_tools = !request.tools.is_empty();
-        if with_tools && !self.supports_tools(&model) {
+        // Local gateways often 400 when `tools` / implied `tool_choice: auto` is sent. Orca then runs tools in-app.
+        let with_tools = self.native_tools && !request.tools.is_empty();
+        if !request.tools.is_empty() && !self.supports_tools(&model) {
             return Ok(Box::pin(stream::iter(vec![Ok(ProviderStream::ToolsUnsupported)])));
         }
         match self.chat_completion(&model, &messages, with_tools.then_some(request.tools.as_slice())).await {
@@ -209,6 +231,9 @@ impl Provider for OpenAiCompatibleProvider {
     }
 
     fn supports_tools(&self, model: &str) -> bool {
+        if !self.native_tools {
+            return false;
+        }
         let model = if model.is_empty() { self.model.as_str() } else { model };
         !no_tool_models().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&self.tools_key(model))
     }
@@ -247,6 +272,7 @@ impl OpenAiCompatibleProvider {
         }
 
         let url = format!("{}/chat/completions", self.base_url);
+        let nvidia = self.base_url.contains("integrate.api.nvidia.com");
         let response = send_with_retries(|| {
             let mut http = self.client.post(&url).json(&body);
             if let Some(key) = &self.api_key {
@@ -254,7 +280,8 @@ impl OpenAiCompatibleProvider {
             }
             http
         })
-        .await?;
+        .await
+        .map_err(|error| annotate_nvidia_404(error, nvidia))?;
 
         if is_event_stream(&response) {
             Ok(openai_sse_stream(response))
@@ -262,6 +289,17 @@ impl OpenAiCompatibleProvider {
             let payload: Value = response.json().await.map_err(|error| AgentError::Provider(error.to_string()))?;
             openai_completion_stream(payload)
         }
+    }
+}
+
+fn annotate_nvidia_404(error: AgentError, nvidia: bool) -> AgentError {
+    let text = error.to_string();
+    if nvidia && text.contains("404") {
+        AgentError::Provider(format!(
+            "{text} — NVIDIA listed this id in /models but chat is not provisioned (often deprecated). Pick an instruct/chat model such as meta/llama-3.3-70b-instruct."
+        ))
+    } else {
+        error
     }
 }
 
@@ -359,7 +397,14 @@ fn openai_sse_stream(response: reqwest::Response) -> BoxStream<'static, AgentRes
 
 fn tools_unsupported(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    lower.contains("does not support tools") || lower.contains("does not support tool") || (lower.contains("tool") && lower.contains("not support"))
+    lower.contains("does not support tools")
+        || lower.contains("does not support tool")
+        || (lower.contains("tool") && lower.contains("not support"))
+        // vLLM without --enable-auto-tool-choice / --tool-call-parser
+        || lower.contains("enable-auto-tool-choice")
+        || lower.contains("tool-call-parser")
+        || lower.contains("tool_choice")
+        || (lower.contains("tool choice") && lower.contains("auto"))
 }
 
 fn openai_completion_stream(payload: Value) -> AgentResult<BoxStream<'static, AgentResult<ProviderStream>>> {
@@ -713,5 +758,11 @@ mod tests {
         let message = r#"HTTP 400 Bad Request: {"error":{"message":"registry.ollama.ai/library/llama3:latest does not support tools"}}"#;
         assert!(tools_unsupported(message));
         assert!(!tools_unsupported("HTTP 401 unauthorized"));
+    }
+
+    #[test]
+    fn detects_vllm_auto_tool_choice_error() {
+        let message = r#"HTTP 400 Bad Request: {"error":{"message":"\"auto\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","code":400}}"#;
+        assert!(tools_unsupported(message));
     }
 }

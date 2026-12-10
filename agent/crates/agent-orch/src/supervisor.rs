@@ -331,7 +331,7 @@ async fn acquire_lease(ctx: &TaskContext, task: &SubTask) -> Result<LeaseSet, Ta
 
 fn build_config(config: &SupervisorConfig, role: AgentRole, model: String, changes: ChangeTracker) -> LoopConfig {
     let mut loop_config = LoopConfig::new(&config.workspace_root);
-    loop_config.mode = role.mode();
+    loop_config.set_mode(role.mode());
     loop_config.model = model;
     loop_config.max_steps = config.max_steps;
     loop_config.changes = changes;

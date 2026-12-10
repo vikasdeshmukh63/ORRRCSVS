@@ -38,15 +38,28 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 
 /// The context window to assume for `model` when the settings do not say.
+/// Prefer `probe_model_context_window` (and saving `context_window`) for local deployments
+/// that advertise the real length (Ollama `context length` / `*.context_length`).
 pub fn default_context_window(provider: ProviderKind, model: &str) -> usize {
     let model = model.to_ascii_lowercase();
+    // Prefer model-name heuristics before the provider fallback so Custom→Ollama large models
+    // (e.g. qwen4 with a 1M window) are not stuck on the generic 128K gauge.
+    if model.contains("claude") {
+        return 200_000;
+    }
+    if model.contains("gemini") {
+        return 1_000_000;
+    }
+    if model.contains("qwen4") || model.contains("qwen3") {
+        // Many Qwen3/4 GGUFs ship with 256K–1M; without a probe, prefer a large gauge over 128K.
+        return 1_048_576;
+    }
     match provider {
         ProviderKind::Anthropic => 200_000,
         ProviderKind::Gemini => 1_000_000,
-        // What Ollama 0.32 loads qwen2.5-coder with (`/api/ps` reports `context_length`); a model file or the server can set another.
+        ProviderKind::Groq => 128_000,
+        // What Ollama often loads mid-size chat models with; a model file or the server can set another.
         ProviderKind::Ollama | ProviderKind::Vllm => 32_768,
-        _ if model.contains("claude") => 200_000,
-        _ if model.contains("gemini") => 1_000_000,
         _ => 128_000,
     }
 }
@@ -147,5 +160,6 @@ mod tests {
     fn ollama_assumes_its_default_window() {
         assert_eq!(default_context_window(ProviderKind::Ollama, "qwen2.5-coder"), 32_768);
         assert_eq!(default_context_window(ProviderKind::Anthropic, "claude-sonnet"), 200_000);
+        assert_eq!(default_context_window(ProviderKind::Custom, "qwen4:latest"), 1_048_576);
     }
 }

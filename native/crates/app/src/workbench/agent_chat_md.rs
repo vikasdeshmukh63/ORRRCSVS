@@ -5,6 +5,7 @@
 //! and light syntax colors. `parse` is pure, so it is unit-tested; a finished message keeps its blocks (see
 //! `ChatLine::blocks`), only the streaming message is parsed while it grows.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use gpui::{
@@ -117,6 +118,32 @@ impl Builder {
         let marker = self.marker.take().or_else(|| (!self.lists.is_empty()).then(String::new));
         self.blocks.push(Block::Text { inline, marker, heading: self.heading, indent: self.indent(), quote: self.quote > 0 });
     }
+}
+
+/// Close an odd number of fences so streaming markdown does not flicker mid-block.
+pub(crate) fn close_incomplete_fences(text: &str) -> Cow<'_, str> {
+    let mut fences = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            fences += 1;
+        }
+    }
+    if fences % 2 == 1 {
+        let mut owned = text.to_owned();
+        if !owned.ends_with('\n') {
+            owned.push('\n');
+        }
+        owned.push_str("```");
+        Cow::Owned(owned)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Parse while a reply is still streaming (stable incomplete fences).
+pub(crate) fn parse_streaming(text: &str) -> Vec<Block> {
+    parse(close_incomplete_fences(text).as_ref())
 }
 
 pub(crate) fn parse(text: &str) -> Vec<Block> {
@@ -436,6 +463,9 @@ fn scan(fam: Family, code: &str) -> Vec<(Range<usize>, Tok)> {
 // ---- drawing ----
 
 /// Colors for one render, taken from the theme.
+///
+/// Prefer theme keys (`orcaAgent.*` / standard VS Code tokens) so future themes and user
+/// customizations restyle chat without code changes. Fallbacks keep dark/light readable.
 #[derive(Clone, Copy)]
 pub(crate) struct MdPalette {
     pub fg: Rgba,
@@ -452,6 +482,16 @@ pub(crate) struct MdPalette {
     pub function: Rgba,
     pub added: Rgba,
     pub removed: Rgba,
+    /// User message bubble fill (theme: `orcaAgent.userBubbleBackground`).
+    pub user_bubble: Rgba,
+    /// Agent message surface (theme: `orcaAgent.agentBubbleBackground`).
+    pub agent_bubble: Rgba,
+    /// Accent stripe / labels for agent (theme: `orcaAgent.agentAccent`).
+    pub agent_accent: Rgba,
+    /// Accent for user labels (theme: `orcaAgent.userAccent`).
+    pub user_accent: Rgba,
+    /// Live activity / streaming indicator (theme: `orcaAgent.statusAccent`).
+    pub status_accent: Rgba,
 }
 
 fn with_alpha(color: Rgba, a: f32) -> Rgba {
@@ -546,6 +586,8 @@ impl Workbench {
         let pick = |key: &str, dark_fallback: u32, light_fallback: u32| -> Rgba {
             self.theme.color(key).map(Into::into).unwrap_or_else(|| gpui::rgb(if dark { dark_fallback } else { light_fallback }))
         };
+        let button = self.color("button.background");
+        let focus = self.color("focusBorder");
         MdPalette {
             fg,
             muted,
@@ -561,6 +603,31 @@ impl Workbench {
             function: pick("symbolIcon.functionForeground", 0xdcdcaa, 0x795e26),
             added: self.theme.color("gitDecoration.addedResourceForeground").map(Into::into).unwrap_or(gpui::rgb(0x3fb950)),
             removed: self.theme.color("gitDecoration.deletedResourceForeground").map(Into::into).unwrap_or(gpui::rgb(0xf85149)),
+            user_bubble: self
+                .theme
+                .color("orcaAgent.userBubbleBackground")
+                .map(Into::into)
+                .unwrap_or_else(|| with_alpha(button, if dark { 0.35 } else { 0.18 })),
+            agent_bubble: self
+                .theme
+                .color("orcaAgent.agentBubbleBackground")
+                .map(Into::into)
+                .unwrap_or_else(|| with_alpha(fg, if dark { 0.06 } else { 0.04 })),
+            agent_accent: self
+                .theme
+                .color("orcaAgent.agentAccent")
+                .map(Into::into)
+                .unwrap_or_else(|| pick("textLink.foreground", 0x4fc1ff, 0x0066bf)),
+            user_accent: self
+                .theme
+                .color("orcaAgent.userAccent")
+                .map(Into::into)
+                .unwrap_or(button),
+            status_accent: self
+                .theme
+                .color("orcaAgent.statusAccent")
+                .map(Into::into)
+                .unwrap_or(focus),
         }
     }
 
@@ -575,7 +642,7 @@ impl Workbench {
                 Block::Rule => div().w_full().h(px(1.)).my(px(6.)).bg(pal.border).into_any_element(),
             });
         }
-        div().w_full().min_w_0().flex().flex_col().gap(px(6.)).children(children).into_any_element()
+        div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(children).into_any_element()
     }
 
     fn render_md_text(&self, inline: &Inline, marker: Option<&str>, heading: Option<u8>, indent: usize, quote: bool, pal: &MdPalette) -> AnyElement {
@@ -584,17 +651,33 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .text_size(px(size))
-            .line_height(px(size * 1.45))
+            .line_height(px(size * 1.55))
             .text_color(if quote { pal.muted } else { pal.fg })
-            .when(heading.is_some(), |body| body.font_weight(FontWeight::SEMIBOLD))
+            .when(heading.is_some(), |body| body.font_weight(FontWeight::SEMIBOLD).text_color(pal.fg))
             .child(styled(inline, pal));
-        let mut row = div().w_full().min_w_0().flex().gap(px(6.)).when(indent > 0, |row| row.pl(px(16. * indent as f32))).when(heading.is_some(), |row| row.mt(px(4.)));
+        let mut row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .gap(px(6.))
+            .when(indent > 0, |row| row.pl(px(16. * indent as f32)))
+            .when(heading == Some(1), |row| row.mt(px(10.)).mb(px(2.)))
+            .when(heading == Some(2), |row| row.mt(px(8.)).mb(px(2.)))
+            .when(heading.is_some_and(|h| h >= 3), |row| row.mt(px(6.)));
         if let Some(marker) = marker {
-            row = row.child(div().flex_none().min_w(px(14.)).text_size(px(size)).line_height(px(size * 1.45)).text_color(pal.muted).child(SharedString::from(marker.to_owned())));
+            row = row.child(div().flex_none().min_w(px(16.)).text_size(px(size)).line_height(px(size * 1.55)).text_color(pal.agent_accent).child(SharedString::from(marker.to_owned())));
         }
         let row = row.child(body);
         if quote {
-            div().w_full().pl(px(8.)).border_l_2().border_color(pal.border).child(row).into_any_element()
+            div().w_full().pl(px(10.)).border_l_2().border_color(pal.agent_accent).child(row).into_any_element()
+        } else if heading.is_some() {
+            div()
+                .w_full()
+                .pb(px(2.))
+                .border_b_1()
+                .border_color(with_alpha(pal.border, 0.55))
+                .child(row)
+                .into_any_element()
         } else {
             row.into_any_element()
         }
@@ -656,7 +739,21 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .child(header)
-                    .child(div().w_full().px(px(10.)).py(px(8.)).font_family(MONO).text_size(px(12.)).line_height(px(17.)).text_color(pal.fg).child(text)),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id}-body")))
+                            .w_full()
+                            .max_w_full()
+                            .min_w_0()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .font_family(MONO)
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(pal.fg)
+                            .overflow_x_scroll()
+                            .child(text),
+                    ),
             )
             .into_any_element()
     }
@@ -750,6 +847,14 @@ mod tests {
     fn unclosed_fence_while_streaming_is_still_a_code_block() {
         let blocks = parse("```py\nprint(1)\n");
         assert!(matches!(&blocks[0], Block::Code { code, .. } if code == "print(1)"));
+    }
+
+    #[test]
+    fn close_incomplete_fences_adds_closing_ticks() {
+        let closed = close_incomplete_fences("```rs\nfn x() {}\n");
+        assert!(closed.ends_with("```"));
+        let blocks = parse_streaming("```rs\nfn x() {}\n");
+        assert!(matches!(&blocks[0], Block::Code { lang, code, .. } if lang == "rs" && code.contains("fn x")));
     }
 
     #[test]

@@ -38,6 +38,8 @@ pub struct TurnHints {
     pub terminal_tail: Option<String>,
     /// The chat mode, so the prompt can say what the agent may do.
     pub mode: Option<AgentMode>,
+    /// Skill ids activated via `/skill` or `/<id>` for this turn — bodies are loaded into the system prompt.
+    pub active_skills: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,9 +65,47 @@ impl ContextAssembler {
     pub async fn assemble_with_hints(&self, hints: &TurnHints) -> AgentResult<AssembledContext> {
         let mut body = system_preamble(hints.mode, &self.workspace_root);
         body.push_str(&self.environment_block(hints));
+        // Always-on skill index (bundled packs + awesome-agent-skills catalog).
+        let skills = crate::skills::skills_prompt_section();
+        if body.len() + skills.len() < self.char_budget {
+            body.push_str(&skills);
+        }
 
         let mut sources = Vec::new();
         let mut truncated = false;
+
+        // Slash-activated skills: inject full SKILL.md for this turn.
+        for skill_id in &hints.active_skills {
+            if body.len() >= self.char_budget {
+                truncated = true;
+                break;
+            }
+            let Some((id, skill_body)) = crate::skills::load_skill_text(&self.workspace_root, skill_id).await else {
+                body.push_str(&format!(
+                    "## Active Skill `{skill_id}`\nCould not load SKILL.md locally or from the catalog URL. Call `read_skill` with `{skill_id}`.\n\n"
+                ));
+                continue;
+            };
+            let header = format!("## Active Skill `{id}` (follow these instructions for this turn)\n");
+            let remaining = self.char_budget.saturating_sub(body.len() + header.len());
+            if remaining == 0 {
+                truncated = true;
+                break;
+            }
+            let slice = if skill_body.len() > remaining {
+                truncated = true;
+                &skill_body[..remaining]
+            } else {
+                skill_body.as_str()
+            };
+            body.push_str(&header);
+            body.push_str(slice);
+            body.push_str("\n\n");
+            sources.push(ContextSource {
+                path: format!("skill:{id}"),
+                chars: slice.len(),
+            });
+        }
 
         let focus_paths: Vec<String> = hints
             .active_file
@@ -139,15 +179,25 @@ impl ContextAssembler {
     async fn rule_candidates(&self) -> Vec<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         // Claude Code: CLAUDE.md (+ local). Cursor/ORR: AGENTS*.md. Both are concatenated like Claude's memory files.
-        for name in ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.overlay.md", "ORRRCSVS.md"] {
+        for name in ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.overlay.md", "ORRRCSVS.md", "MEMORIES.md"] {
             let path = self.workspace_root.join(name);
             if path.is_file() {
                 candidates.push(path);
             }
         }
+        // Cursor durable memories directory (observed under agent-host as MEMORIES.md + memories/).
+        let memories_md = self.workspace_root.join("memories").join("MEMORIES.md");
+        if memories_md.is_file() {
+            candidates.push(memories_md);
+        }
+        let orca_memories = self.workspace_root.join(".orca").join("MEMORIES.md");
+        if orca_memories.is_file() {
+            candidates.push(orca_memories);
+        }
         for rules_dir in [
             self.workspace_root.join(".cursor").join("rules"),
             self.workspace_root.join(".claude").join("rules"),
+            self.workspace_root.join(".orca").join("rules"),
         ] {
             if !rules_dir.is_dir() {
                 continue;
@@ -166,6 +216,15 @@ impl ContextAssembler {
             }
             rule_files.sort();
             candidates.extend(rule_files);
+        }
+        // Workspace / user skill folders are discoverable via `list_skills` / `read_skill` (and the
+        // always-on bundled index in the system prompt). Do not dump every SKILL.md into the turn.
+        // Port-aware seeds when the repo looks like VSRustium/ORRRCSVS.
+        for name in ["ARCHITECTURE.md", "port/ledger.md", "port/notes.md", "agent/SYNC.md"] {
+            let path = self.workspace_root.join(name);
+            if path.is_file() {
+                candidates.push(path);
+            }
         }
         candidates
     }
@@ -288,6 +347,7 @@ pub fn mode_guide(mode: AgentMode) -> &'static str {
         AgentMode::Ask => ASK_GUIDE,
         AgentMode::Plan => PLAN_GUIDE,
         AgentMode::Debug => DEBUG_GUIDE,
+        AgentMode::Port => PORT_GUIDE,
     }
 }
 
@@ -304,6 +364,7 @@ You are a coding agent pair-programming with the user in their workspace. Keep g
 <search_and_reading>
 - Never guess a file's path or contents. `file_search` finds a file by name, `list_dir` shows a folder, `grep_search` finds exact text, `codebase_search` finds code by meaning, and `read_file` reads it. Files the user attached with @ are already in the message.
 - Read the part of a file you are about to change before you edit it.
+- For specialized work (UI/design, React performance, Office docs, testing, MCP, deploy, writing), call `read_skill` for the matching bundled skill before you produce the work; use `list_skills` when you need to discover the id.
 </search_and_reading>
 
 <making_code_changes>
@@ -318,10 +379,10 @@ You are a coding agent pair-programming with the user in their workspace. Keep g
 When the task is done, say in one or two sentences what you changed.";
 
 const ASK_GUIDE: &str = "## Mode: Ask
-You can not change files in this mode. Answer questions about the code from the context you were given, and look things up with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`) when you need more. When code is the answer, show it in a fenced block and tell the user to switch to Agent mode to have it applied.";
+You can not change files in this mode. Answer questions about the code from the context you were given, and look things up with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`, `list_skills`, `read_skill`) when you need more. When code is the answer, show it in a fenced block and tell the user to switch to Agent mode to have it applied.";
 
 const PLAN_GUIDE: &str = "## Mode: Plan
-Explore with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`), then reply with a concise numbered plan: the files to change and what changes in each, complexity/risk notes, and verification steps. Do not edit files in this mode; the user can click Approve & Run Plan to execute it in Agent mode.";
+Explore with the read-only tools (`codebase_search`, `grep_search`, `file_search`, `read_file`, `list_dir`, `git`, `list_skills`, `read_skill`), then reply with a concise numbered plan: the files to change and what changes in each, complexity/risk notes, and verification steps. Do not edit files in this mode; the user can click Approve & Run Plan to execute it in Agent mode.";
 
 const DEBUG_GUIDE: &str = "## Mode: Debug
 You are operating in dedicated Debug Mode. Follow a strict root-cause engineering workflow:
@@ -329,6 +390,14 @@ You are operating in dedicated Debug Mode. Follow a strict root-cause engineerin
 2. Trace Execution: follow callers, imports, state transitions, and edge cases to isolate the exact root cause rather than masking symptoms.
 3. State Root Cause: briefly explain the root cause and affected code path to the user, and track multi-step fixes with `todo_write`.
 4. Fix & Verify: apply the minimal targeted fix (`edit_file` or `search_replace`), then verify with `run_terminal_cmd` (after user approval) or by checking the applied diff before reporting completion.";
+
+const PORT_GUIDE: &str = "## Mode: Port
+You are the port-maintainer agent for VSRustium / ORRRCSVS. Prefer `agent/` overlay work; treat `native/`, `port/`, and `upstream/` as upstream-owned unless the user explicitly asks for a thin documented hook.
+1. Before editing an area, read `ARCHITECTURE.md`, the matching `docs/` area note, and the ledger row (`port/ledger.md`) plus `port/notes.md` for that milestone.
+2. Port 1:1 to upstream VS Code 1.148.0 behavior; cite the upstream path. Record intentional differences in `port/notes.md` or leave the ledger gap open.
+3. Prefer `graphify_query` over whole-tree scans when `graphify-out/graph.json` exists. Use Conventional Commits when the user asks to commit.
+4. Run checks through Studio wrappers when needed (`port/tools/cargo-test`, `cargo gc …`). Do not mark work done while the ledger gap or verification command still fails.
+5. Never commit credentials. Keep Markdown one paragraph per source line.";
 
 fn chrono_date() -> String {
     // Avoid a chrono dependency: local YYYY-MM-DD via the process.
@@ -393,6 +462,19 @@ mod tests {
         let assembled = ContextAssembler::new(&dir, 2_000).assemble().await.unwrap();
         assert!(assembled.system.contains("Prefer small diffs."), "{}", assembled.system);
         assert!(assembled.system.contains("Environment"), "{}", assembled.system);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn system_prompt_includes_default_skills_index() {
+        let dir = std::env::temp_dir().join(format!("orca-skills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Large enough budget to keep the skills section after the preamble.
+        let assembled = ContextAssembler::new(&dir, 8_000).assemble().await.unwrap();
+        assert!(assembled.system.contains("## Available Skills"), "{}", assembled.system);
+        assert!(assembled.system.contains("frontend-design"), "{}", assembled.system);
+        assert!(assembled.system.contains("read_skill"), "{}", assembled.system);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

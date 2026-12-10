@@ -27,11 +27,13 @@ pub fn calls_from_value(value: &Value) -> Vec<TextToolCall> {
                 return Vec::new();
             };
             let arguments = ["arguments", "parameters", "args", "input"].iter().find_map(|key| object.get(*key)).cloned().unwrap_or_else(|| json!({}));
-            // Some models send the arguments as a JSON string.
+            // Some models send the arguments as a JSON string, and nested values as stringified
+            // booleans / arrays (`"merge": "false"`, `"todos": "[{...}]"`).
             let arguments = match arguments {
                 Value::String(text) => serde_json::from_str(&text).unwrap_or_else(|_| json!({})),
                 other => other,
             };
+            let arguments = crate::tools::coerce_tool_arguments(arguments);
             vec![TextToolCall { name: name.to_owned(), arguments }]
         }
         _ => Vec::new(),
@@ -287,5 +289,16 @@ mod tests {
     fn json_that_is_not_a_known_call_is_left_alone() {
         assert!(recover_tool_calls("```json\n{\"name\": \"my-package\", \"version\": \"1.0.0\"}\n```", known).is_none());
         assert!(recover_tool_calls("fn main() { let x = {1}; }", known).is_none());
+    }
+
+    #[test]
+    fn stringified_bool_args_are_coerced() {
+        let value = json!({
+            "name": "todo_write",
+            "arguments": { "merge": "false", "todos": [{ "id": "1", "content": "Read", "status": "pending" }] }
+        });
+        let calls = calls_from_value(&value);
+        assert_eq!(calls[0].arguments["merge"], json!(false));
+        assert_eq!(calls[0].arguments["todos"][0]["id"], json!("1"));
     }
 }

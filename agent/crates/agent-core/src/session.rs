@@ -318,6 +318,14 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
             description: "Implements typed APIs, storage layers, async pipelines, and resilient error handling.".into(),
             starter_prompt: "Implement the backend service, types, and error handling for: ".into(),
         },
+        AgentPreset {
+            id: "port-maintainer".into(),
+            name: "Port Maintainer".into(),
+            role: "VSRustium / ORRRCSVS Port".into(),
+            mode: AgentMode::Port,
+            description: "Ledger- and ARCHITECTURE-aware port work: prefer agent/ overlay, cite upstream 1.148.0, close gaps with Studio checks.".into(),
+            starter_prompt: "In Port mode, use the ledger, ARCHITECTURE.md, and graphify to implement: ".into(),
+        },
     ]
 }
 
