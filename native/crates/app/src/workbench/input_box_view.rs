@@ -1045,8 +1045,13 @@ impl Workbench {
                             visual_lines,
                         };
                         drop(text);
+                        // Defer: notifying during paint can leave a sibling Drawable past Prepaint and panic
+                        // ("must call prepaint before paint") when the composer soft-wrap line count changes.
                         if soft_wrap && visual_lines != prev_visual {
-                            let _ = workbench_paint.update(cx, |_, cx| cx.notify());
+                            let workbench = workbench_paint.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = workbench.update(cx, |_, cx| cx.notify());
+                            });
                         }
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },

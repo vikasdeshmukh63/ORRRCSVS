@@ -148,3 +148,74 @@ fn in_tab_focus_mode_tab_leaves_the_terminal(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("tab");
     assert!(!terminal_focused(cx));
 }
+
+/// vsrustium#87, #125: hovering a tab row (with a second terminal open) panicked with "must call prepaint before paint"
+/// when gpui's `group_hover` turned the row's hidden actions to flex between prepaint and paint.
+#[gpui::test]
+fn hovering_the_tab_rows_shows_only_the_hovered_rows_actions(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let ids: Vec<u32> = workbench.update(cx, |workbench, _| workbench.terminal_view.group_instances().into_iter().flatten().collect());
+    assert_eq!(ids.len(), 2);
+    let rows: Vec<_> = ids.iter().map(|id| cx.debug_bounds(format!("terminal-tab-{id}").leak()).unwrap()).collect();
+    let actions_shown = |cx: &mut gpui::VisualTestContext| ids.iter().map(|id| cx.debug_bounds(format!("terminal-tab-actions-{id}").leak()).is_some_and(|bounds| bounds.size.width > px(0.))).collect::<Vec<_>>();
+    assert_eq!(actions_shown(cx), [false, false]);
+    let off = rows[0].origin - gpui::point(px(40.), px(0.));
+    let path = [rows[0].center(), rows[0].center() + gpui::point(px(10.), px(0.)), rows[1].center(), rows[1].center() - gpui::point(px(10.), px(0.)), rows[0].center(), off];
+    let shown = [[true, false], [true, false], [false, true], [false, true], [true, false], [false, false]];
+    for (position, shown) in path.into_iter().zip(shown) {
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(actions_shown(cx), shown, "pointer at {position:?}");
+    }
+}
+
+/// A tabs list unmounted under the pointer (a kill leaving one terminal, the panel closed) gets no mouse move to end its
+/// row's hover: gpui-fast's `hover_freeze::release_unhovered` tells the row `false` after the next frame, so the list
+/// shown again with the pointer elsewhere shows no row's actions.
+#[gpui::test]
+fn a_row_hovered_when_the_tabs_list_goes_shows_no_actions_when_it_comes_back(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    let new_terminal = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    let ids = |cx: &mut gpui::VisualTestContext| workbench.update(cx, |workbench, _| workbench.terminal_view.group_instances().into_iter().flatten().collect::<Vec<u32>>());
+    let actions_shown = |cx: &mut gpui::VisualTestContext| ids(cx).into_iter().map(|id| cx.debug_bounds(format!("terminal-tab-actions-{id}").leak()).is_some_and(|bounds| bounds.size.width > px(0.))).collect::<Vec<_>>();
+    let hover_first_row = |cx: &mut gpui::VisualTestContext| {
+        let first = ids(cx)[0];
+        let row = cx.debug_bounds(format!("terminal-tab-{first}").leak()).unwrap();
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(actions_shown(cx), [true, false]);
+        row.origin - gpui::point(px(40.), px(0.))
+    };
+    new_terminal(cx);
+    new_terminal(cx);
+    let off = hover_first_row(cx);
+    let second = ids(cx)[1];
+    workbench.update_in(cx, |workbench, window, cx| workbench.kill_terminal(second, window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-tabs").is_none());
+    cx.simulate_mouse_move(off, None, gpui::Modifiers::none());
+    new_terminal(cx);
+    assert_eq!(actions_shown(cx), [false, false], "after a kill left one terminal");
+    let off = hover_first_row(cx);
+    workbench.update(cx, |workbench, cx| workbench.close_terminal_view(cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_move(off, None, gpui::Modifiers::none());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_terminal_view(window, cx));
+    cx.run_until_parked();
+    assert_eq!(actions_shown(cx), [false, false], "after the panel closed");
+}
