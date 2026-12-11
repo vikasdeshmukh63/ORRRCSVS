@@ -245,6 +245,10 @@ pub(crate) struct AgentChat {
     pub changes_expanded: bool,
     /// Compact mode dropdown in the Cursor-like composer footer.
     pub mode_menu_open: bool,
+    /// Compact model dropdown in the composer footer (does not open full settings).
+    pub model_menu_open: bool,
+    /// Scroll for the composer model picker list.
+    pub model_menu_scroll: ScrollHandle,
     /// Scroll for the expanded file-changes option list.
     pub changes_scroll: ScrollHandle,
     /// Scroll for the @-mention suggestion list.
@@ -334,6 +338,8 @@ impl AgentChat {
             change_list: Vec::new(),
             changes_expanded: false,
             mode_menu_open: false,
+            model_menu_open: false,
+            model_menu_scroll: ScrollHandle::new(),
             changes_scroll: ScrollHandle::new(),
             mention_scroll: ScrollHandle::new(),
             slash_scroll: ScrollHandle::new(),
@@ -933,6 +939,7 @@ impl Workbench {
         self.agent_chat.mention = None;
         self.agent_chat.slash = None;
         self.agent_chat.mode_menu_open = false;
+        self.agent_chat.model_menu_open = false;
         cx.notify();
         let final_prompt = if prompt.is_empty() {
             if self.agent_chat.pending_skills.is_empty() {
@@ -1605,6 +1612,7 @@ impl Workbench {
 
     pub(super) fn start_agent_run(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_chat.mode_menu_open = false;
+        self.agent_chat.model_menu_open = false;
         let Some(root) = self.workspace().and_then(|workspace| workspace.folders.first().map(|folder| folder.path.clone())) else {
             self.notify_error("Open a folder before asking the agent.");
             return;
@@ -2098,44 +2106,28 @@ impl Workbench {
             AgentRunState::Paused => "Paused — press Resume to continue.",
             _ => "Working on your task… Esc stops the turn.",
         };
+        // Compact live row: one line of status, no card chrome (tips stay in the detail truncate).
+        let _ = tip;
         div()
             .id("orca-live-status")
             .w_full()
-            .mt(px(4.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(gpui::Rgba { a: 0.55, ..pal.status_accent })
-            .bg(gpui::Rgba { a: 0.12, ..pal.status_accent })
+            .py(px(4.))
             .flex()
             .items_center()
-            .gap(px(10.))
-            .child(render_orca_character(&self.agent_chat.orca, OrcaSize::Compact, false, reduced_motion, true))
+            .gap(px(8.))
+            .child(render_orca_character(&self.agent_chat.orca, OrcaSize::Compact, false, reduced_motion, false))
+            .child(div().size(px(5.)).rounded_full().bg(pal.status_accent))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(div().size(px(7.)).rounded_full().bg(pal.status_accent))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(pal.fg)
-                                    .child(format!("Agent · {phase}")),
-                            ),
-                    )
-                    .child(div().truncate().text_size(px(11.)).text_color(muted).child(detail))
-                    .child(div().text_size(px(10.5)).text_color(muted).child(tip)),
+                    .items_baseline()
+                    .gap(px(6.))
+                    .child(div().flex_none().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(pal.fg).child(phase))
+                    .child(div().min_w_0().truncate().text_size(px(11.)).text_color(muted).child(detail)),
             )
+            .child(div().flex_none().text_size(px(10.5)).text_color(muted).child("Esc"))
             .into_any_element()
     }
 
@@ -2694,7 +2686,7 @@ impl Workbench {
                 if running {
                     "Agent is working… Esc to stop"
                 } else {
-                    "Plan, Build, / for skills, @ for context"
+                    "Message Orca — / skills, @ files"
                 }
                 .into(),
             ),
@@ -2716,9 +2708,9 @@ impl Workbench {
         let composer_text_h = px(19. * composer_lines as f32 + 4.);
         let input_row = div()
             .w_full()
-            .min_h(composer_text_h + px(12.))
-            .px(px(12.))
-            .pt(px(10.))
+            .min_h(composer_text_h + px(6.))
+            .px(px(10.))
+            .pt(px(8.))
             .pb(px(2.))
             .flex()
             .items_start()
@@ -2733,17 +2725,18 @@ impl Workbench {
             );
         let toolbar = self.render_agent_toolbar(&pal, error_fg, running, cx);
         let mode_menu = self.render_agent_mode_menu(fg, muted, border, cx);
+        let model_menu = self.render_agent_model_menu(fg, muted, border, cx);
         let status_chip = if running {
             let phase = self.agent_chat.run_state.label();
             Some(
                 div()
                     .w_full()
-                    .px(px(12.))
-                    .pt(px(8.))
+                    .px(px(10.))
+                    .pt(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(div().size(px(6.)).rounded_full().bg(pal.status_accent))
+                    .gap(px(6.))
+                    .child(div().size(px(5.)).rounded_full().bg(pal.status_accent))
                     .child(
                         div()
                             .flex_none()
@@ -2762,8 +2755,8 @@ impl Workbench {
             Some(
                 div()
                     .w_full()
-                    .px(px(12.))
-                    .pt(px(6.))
+                    .px(px(10.))
+                    .pt(px(4.))
                     .text_size(px(11.))
                     .text_color(muted)
                     .child(self.agent_chat.status.clone())
@@ -2772,16 +2765,15 @@ impl Workbench {
         } else {
             None
         };
-        // Cursor-style floating composer card (rounded border, inset from panel edges).
+        // Docked composer: hairline top seam, no floating card inset.
         let composer_card = div()
             .id("orca-agent-composer")
             .w_full()
-            .rounded(px(12.))
-            .border_1()
+            .border_t_1()
             .border_color(if focused {
                 self.color("focusBorder")
             } else {
-                self.color("input.border")
+                gpui::Rgba { a: 0.55, ..border }
             })
             .bg(self.color("input.background"))
             .flex()
@@ -2794,14 +2786,12 @@ impl Workbench {
             .id("orca-agent-composer-shell")
             .flex_none()
             .w_full()
-            .px(px(10.))
-            .pb(px(10.))
-            .pt(px(4.))
             .bg(side)
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(0.))
             .children(mode_menu)
+            .children(model_menu)
             .child(composer_card);
 
         let slash_popup = self.render_slash_suggest(muted, fg, cx);
@@ -2818,9 +2808,10 @@ impl Workbench {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .px(px(16.))
-            .py(px(14.))
+            .gap(px(6.))
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(6.))
             .children(transcript);
         let transcript_scroll = self
             .scrollable("orca-agent-transcript-scroll", Some(&scroll), transcript_body, cx)
@@ -2980,15 +2971,15 @@ impl Workbench {
 
         let mut column = div()
             .w_full()
-            .px(px(10.))
-            .py(px(6.))
+            .px(px(8.))
+            .py(px(4.))
             .border_b_1()
-            .border_color(gpui::Rgba { a: 0.55, ..border })
+            .border_color(gpui::Rgba { a: 0.4, ..border })
             .bg(self.color("sideBar.background"))
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .child(div().w_full().flex().items_center().justify_between().gap(px(8.)).child(identity).child(right));
+            .gap(px(3.))
+            .child(div().w_full().flex().items_center().justify_between().gap(px(6.)).child(identity).child(right));
 
         if bg_running > 0 {
             let mut cards = Vec::new();
@@ -3008,14 +2999,12 @@ impl Workbench {
     }
 
     fn render_agent_empty_state(&self, fg: gpui::Rgba, muted: gpui::Rgba, border: gpui::Rgba, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let _ = border;
         let quick = |id: &'static str, label: &'static str, cmd: &'static str, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(gpui::Rgba { a: 0.7, ..border })
+                .px(px(6.))
+                .py(px(3.))
                 .text_size(px(12.))
                 .text_color(fg)
                 .cursor_pointer()
@@ -3031,34 +3020,34 @@ impl Workbench {
                 .into_any_element()
         };
 
+        // Left-aligned invitation — matches the rail, not a centered marketing empty state.
         div()
             .w_full()
-            .pt(px(56.))
-            .px(px(20.))
+            .pt(px(20.))
+            .px(px(4.))
             .flex()
             .flex_col()
-            .items_center()
-            .gap(px(12.))
-            .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child("How can I help you?"))
+            .items_start()
+            .gap(px(8.))
+            .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child("Ask Orca"))
             .child(
                 div()
-                    .max_w(px(360.))
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
+                    .max_w(px(340.))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
                     .text_color(muted)
-                    .text_center()
-                    .child("Plan, build, and edit in this workspace. Use @ for files and / for commands."),
+                    .child("Plan or edit in this workspace. @ mentions a file, / opens a skill."),
             )
             .child(
                 div()
-                    .pt(px(8.))
+                    .pt(px(4.))
                     .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(8.))
+                    .flex_col()
+                    .items_start()
+                    .gap(px(2.))
                     .child(quick("empty-review", "Review changes", super::agent_command_center::REVIEW_CHANGES_COMMAND, cx))
                     .child(quick("empty-fix-diag", "Fix diagnostics", super::agent_command_center::FIX_DIAGNOSTICS_COMMAND, cx))
-                    .child(quick("empty-bg-agent", "Background agent", NEW_BACKGROUND_AGENT_COMMAND, cx)),
+                    .child(quick("empty-bg-agent", "Start a background agent", NEW_BACKGROUND_AGENT_COMMAND, cx)),
             )
             .into_any_element()
     }
@@ -3207,7 +3196,7 @@ impl Workbench {
             (AgentChatMode::Debug, "Debug — diagnose and fix"),
             (AgentChatMode::Port, "Port — VSRustium port work"),
         ];
-        let mut items = div().flex().flex_col().gap(px(1.)).p(px(4.));
+        let mut items = div().id("orca-agent-mode-menu-items").flex().flex_col().gap(px(1.)).p(px(4.));
         for (mode, hint) in modes {
             let active = self.agent_chat.mode == mode;
             items = items.child(
@@ -3234,6 +3223,7 @@ impl Workbench {
                             cx.stop_propagation();
                             workbench.agent_chat.mode = mode;
                             workbench.agent_chat.mode_menu_open = false;
+                            workbench.agent_chat.model_menu_open = false;
                             cx.notify();
                         }),
                     ),
@@ -3242,12 +3232,39 @@ impl Workbench {
         Some(
             div()
                 .id("orca-agent-mode-menu")
-                .w(px(200.))
-                .rounded(px(10.))
+                .mx(px(8.))
+                .mb(px(4.))
+                .w(px(220.))
+                .max_h(px(220.))
+                .min_h_0()
+                .rounded(px(8.))
                 .border_1()
                 .border_color(border)
                 .bg(self.color("editor.background"))
-                .child(items)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(10.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(10.5))
+                        .text_color(muted)
+                        .child("Mode"),
+                )
+                .child({
+                    let scroll = self.agent_chat.model_menu_scroll.clone();
+                    // Short list; reuse model scroll handle only while mode menu is open (mutually exclusive).
+                    div()
+                        .id("orca-agent-mode-menu-scroll")
+                        .w_full()
+                        .min_h_0()
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| cx.stop_propagation()))
+                        .child(items)
+                })
                 .child(
                     div()
                         .px(px(10.))
@@ -3256,7 +3273,150 @@ impl Workbench {
                         .border_color(border)
                         .text_size(px(10.5))
                         .text_color(muted)
-                        .child("Modes control which tools the model may use"),
+                        .child("Controls which tools the model may use"),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn composer_model_choices(&self) -> Vec<String> {
+        let mut models = self.agent_chat.settings.fetched_models.clone();
+        if models.is_empty() {
+            models = self
+                .agent_chat
+                .settings
+                .provider
+                .preset_models()
+                .iter()
+                .map(|model| (*model).to_owned())
+                .collect();
+        }
+        let current = self.agent_chat.settings.model.value.trim().to_owned();
+        if !current.is_empty() && !models.iter().any(|model| model == &current) {
+            models.insert(0, current);
+        }
+        models
+    }
+
+    fn render_agent_model_menu(&self, fg: gpui::Rgba, muted: gpui::Rgba, border: gpui::Rgba, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.agent_chat.model_menu_open {
+            return None;
+        }
+        let hover_bg = self.color("toolbar.hoverBackground");
+        let selected = self.agent_chat.settings.model.value.trim().to_owned();
+        let models = self.composer_model_choices();
+        let provider = self.agent_chat.settings.provider.label();
+        let scroll = self.agent_chat.model_menu_scroll.clone();
+        let mut items = div().id("orca-agent-composer-model-items").flex().flex_col().gap(px(1.)).p(px(4.));
+        if models.is_empty() {
+            items = items.child(
+                div()
+                    .px(px(8.))
+                    .py(px(8.))
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child("No models yet — open Agent settings to refresh the catalog"),
+            );
+        } else {
+            for (index, model) in models.into_iter().enumerate() {
+                let active = model == selected;
+                let model_id = model.clone();
+                items = items.child(
+                    div()
+                        .id(("orca-agent-composer-model", index))
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(active, |row| row.bg(self.color("list.activeSelectionBackground")))
+                        .hover(|s| s.bg(hover_bg))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(if active { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
+                                .text_color(if active { self.color("list.activeSelectionForeground") } else { fg })
+                                .child(model),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                workbench.agent_chat.settings.model.set_value(model_id.clone());
+                                workbench.agent_chat.model_menu_open = false;
+                                workbench.agent_chat.settings.context_window = 0;
+                                workbench.detect_agent_context_window(cx);
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+        let list = div()
+            .id("orca-agent-composer-model-scroll")
+            .w_full()
+            .min_h_0()
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| cx.stop_propagation()))
+            .child(items);
+        Some(
+            div()
+                .id("orca-agent-composer-model-menu")
+                .mx(px(8.))
+                .mb(px(4.))
+                .w(px(280.))
+                .max_h(px(280.))
+                .min_h_0()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(self.color("editor.background"))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(10.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(10.5))
+                        .text_color(muted)
+                        .child(format!("Model · {provider}")),
+                )
+                .child(list)
+                .child(
+                    div()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(px(10.5)).text_color(muted).child("Scroll for more"))
+                        .child(
+                            div()
+                                .id("orca-agent-composer-model-more")
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hover_bg))
+                                .text_size(px(10.5))
+                                .text_color(fg)
+                                .child("Provider settings")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        workbench.agent_chat.model_menu_open = false;
+                                        workbench.agent_chat.settings.section = super::agent_settings::AgentSettingsSection::Connection;
+                                        workbench.open_agent_settings(window, cx);
+                                    }),
+                                ),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -3291,6 +3451,7 @@ impl Workbench {
                 cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     workbench.agent_chat.mode_menu_open = !workbench.agent_chat.mode_menu_open;
+                    workbench.agent_chat.model_menu_open = false;
                     cx.notify();
                 }),
             );
@@ -3303,7 +3464,7 @@ impl Workbench {
         } else {
             let mut truncated = String::new();
             for (count, ch) in model.chars().enumerate() {
-                if count >= 20 {
+                if count >= 18 {
                     truncated.push('…');
                     break;
                 }
@@ -3321,16 +3482,28 @@ impl Workbench {
             .items_center()
             .gap(px(4.))
             .cursor_pointer()
+            .when(self.agent_chat.model_menu_open, |pill| pill.bg(hover_bg))
             .hover(|style| style.bg(hover_bg))
-            .tooltip(self.title_tooltip("Provider and model (open settings)".to_owned()))
-            .child(div().text_size(px(12.)).text_color(muted).child(SharedString::from(model_label)))
+            .tooltip(self.title_tooltip("Switch model".to_owned()))
+            .child(div().max_w(px(140.)).truncate().text_size(px(12.)).text_color(muted).child(SharedString::from(model_label)))
             .child(self.icon("chevron-down", 12., 10., muted))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    let opening = !workbench.agent_chat.model_menu_open;
+                    workbench.agent_chat.model_menu_open = opening;
                     workbench.agent_chat.mode_menu_open = false;
-                    workbench.open_agent_settings(window, cx);
+                    if opening
+                        && workbench.agent_chat.settings.fetched_models.is_empty()
+                        && !matches!(
+                            workbench.agent_chat.settings.fetch_state,
+                            super::agent_settings::ModelsFetchState::Checking
+                        )
+                    {
+                        workbench.probe_agent_provider(window, cx);
+                    }
+                    cx.notify();
                 }),
             );
 
@@ -3422,6 +3595,8 @@ impl Workbench {
                 workbench.prompt_attach_image_to_agent(window, cx);
             }))
             .child(self.agent_icon_button("agent-settings", "gear", "Agent settings", cx, |workbench, window, cx| {
+                workbench.agent_chat.mode_menu_open = false;
+                workbench.agent_chat.model_menu_open = false;
                 workbench.open_agent_settings(window, cx);
             }))
             .child(primary);
@@ -3478,30 +3653,24 @@ impl Workbench {
         let scope = index.map_or_else(|| "stream".to_owned(), |index| format!("m{index}"));
         match line.role.as_ref() {
             "you" => {
+                // Quiet right-rail wash — no "You" eyebrow, no bubble chrome.
                 let mut inner = div()
-                    .max_w(relative(0.92))
+                    .max_w(relative(0.94))
                     .min_w_0()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(12.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(4.))
                     .bg(pal.user_bubble)
                     .flex()
                     .flex_col()
-                    .gap(px(6.));
-                inner = inner.child(
-                    div()
-                        .text_size(px(10.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(pal.user_accent)
-                        .child("You"),
-                );
+                    .gap(px(4.));
                 if !line.images.is_empty() {
                     let tags: Vec<_> = line
                         .images
                         .iter()
                         .map(|img| div().text_size(px(10.5)).text_color(muted).child(format!("Image: {img}")).into_any_element())
                         .collect();
-                    inner = inner.child(div().flex().flex_wrap().gap(px(6.)).children(tags));
+                    inner = inner.child(div().flex().flex_wrap().gap(px(4.)).children(tags));
                 }
                 inner = inner.child(self.render_markdown(&line.blocks(), pal, &scope, cx));
                 div().w_full().flex().justify_end().child(inner).into_any_element()
@@ -3511,63 +3680,56 @@ impl Workbench {
                 let copy_id = SharedString::from(format!("{scope}-copy"));
                 let text = line.text.to_string();
                 let copied = self.agent_chat.copied.as_ref().is_some_and(|copied| *copied == copy_id);
-                let mut header = div().w_full().flex().items_center().justify_between().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().size(px(6.)).rounded_full().bg(pal.agent_accent))
-                        .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(pal.agent_accent).child("Agent")),
-                );
+                // Signal rail only: left accent rule, flush body, copy as trailing icon.
+                let body = {
+                    let blocks = if index.is_none() {
+                        std::sync::Arc::new(agent_chat_md::parse_streaming(&line.text))
+                    } else {
+                        line.blocks()
+                    };
+                    self.render_markdown(&blocks, pal, &scope, cx)
+                };
+                let mut column = div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(body);
                 if index.is_some() {
                     let click_id = copy_id.clone();
-                    header = header.child(
+                    column = column.child(
                         div()
-                            .id(copy_id)
+                            .w_full()
                             .flex()
-                            .items_center()
-                            .gap(px(3.))
-                            .px(px(4.))
-                            .py(px(1.))
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(if copied { pal.added } else { muted })
-                            .hover(|style| style.bg(self.color("toolbar.hoverBackground")))
-                            .child(self.icon(if copied { "check" } else { "copy" }, 13., 11., if copied { pal.added } else { muted }))
-                            .child(if copied { "Copied" } else { "Copy" })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    workbench.agent_copy_text(click_id.clone(), text.clone(), window, cx);
-                                }),
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id(copy_id)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .px(px(3.))
+                                    .py(px(1.))
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .text_color(if copied { pal.added } else { muted })
+                                    .hover(|style| style.bg(self.color("toolbar.hoverBackground")))
+                                    .child(self.icon(if copied { "check" } else { "copy" }, 12., 10., if copied { pal.added } else { muted }))
+                                    .child(if copied { "Copied" } else { "Copy" })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            workbench.agent_copy_text(click_id.clone(), text.clone(), window, cx);
+                                        }),
+                                    ),
                             ),
                     );
                 }
                 div()
                     .w_full()
                     .min_w_0()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(10.))
-                    .bg(pal.agent_bubble)
-                    .border_1()
-                    .border_color(gpui::Rgba { a: 0.4, ..pal.border })
-                    .border_l(px(3.))
+                    .pl(px(8.))
+                    .border_l(px(2.))
                     .border_color(pal.agent_accent)
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .child(header)
-                    .child({
-                        let blocks = if index.is_none() {
-                            std::sync::Arc::new(agent_chat_md::parse_streaming(&line.text))
-                        } else {
-                            line.blocks()
-                        };
-                        self.render_markdown(&blocks, pal, &scope, cx)
-                    })
+                    .child(column)
                     .into_any_element()
             }
             "edit" => match &line.edit {
@@ -3576,24 +3738,22 @@ impl Workbench {
             },
             "todos" => div()
                 .w_full()
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(gpui::Rgba { a: 0.25, ..muted })
+                .pl(px(8.))
+                .py(px(4.))
+                .border_l(px(2.))
+                .border_color(gpui::Rgba { a: 0.45, ..muted })
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted).child("To-dos"))
+                .gap(px(2.))
+                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(muted).child("To-dos"))
                 .child(self.render_markdown(&line.blocks(), pal, &scope, cx))
                 .into_any_element(),
             "tool" | "tool_error" | "tool_running" => self.render_expandable_tool_line(&scope, line, fg, muted, code_bg, error_fg, cx),
             "error" => div()
                 .w_full()
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .border_1()
+                .pl(px(8.))
+                .py(px(4.))
+                .border_l(px(2.))
                 .border_color(error_fg)
                 .child(div().text_size(px(12.)).line_height(px(17.)).text_color(error_fg).child(line.text.clone()))
                 .into_any_element(),
@@ -3602,24 +3762,12 @@ impl Workbench {
                 div()
                     .id(SharedString::from(format!("orca-turn-end-{scope}")))
                     .w_full()
-                    .mt(px(4.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(gpui::Rgba { a: 0.65, ..accent })
-                    .bg(gpui::Rgba { a: 0.14, ..accent })
+                    .py(px(4.))
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(accent)
-                            .child("Turn ended"),
-                    )
-                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(fg).child(line.text.clone()))
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(div().flex_none().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(accent).child("Ended"))
+                    .child(div().min_w_0().text_size(px(12.)).line_height(px(16.)).text_color(muted).child(line.text.clone()))
                     .into_any_element()
             }
             _ => div().w_full().px(px(2.)).text_size(px(11.)).line_height(px(16.)).text_color(muted).child(line.text.clone()).into_any_element(),
@@ -3659,13 +3807,12 @@ impl Workbench {
         let header = div()
             .id(SharedString::from(format!("{scope}-tool-hdr")))
             .w_full()
-            .px(px(4.))
-            .py(px(2.))
-            .rounded(px(4.))
+            .px(px(2.))
+            .py(px(1.))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.))
+            .gap(px(4.))
             .cursor_pointer()
             .hover(|s| s.bg(self.color("list.hoverBackground")))
             .child(
@@ -3674,12 +3821,21 @@ impl Workbench {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 12., 11., color))
-                    .when(running, |row| row.child(div().size(px(6.)).rounded_full().bg(color)))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(color).child(line.text.clone())),
+                    .gap(px(3.))
+                    .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 11., 10., color))
+                    .when(running, |row| row.child(div().size(px(5.)).rounded_full().bg(color)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(if cfg!(target_os = "macos") { "Menlo" } else if cfg!(target_os = "windows") { "Consolas" } else { "monospace" })
+                            .text_size(px(11.))
+                            .text_color(color)
+                            .child(line.text.clone()),
+                    ),
             )
-            .child(div().flex_none().text_size(px(10.5)).text_color(muted).child(timing))
+            .child(div().flex_none().text_size(px(10.)).text_color(muted).child(timing))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
@@ -3700,23 +3856,23 @@ impl Workbench {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(2.))
             .child(header)
             .child(
                 div()
                     .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(6.))
+                    .ml(px(14.))
+                    .px(px(6.))
+                    .py(px(4.))
                     .bg(code_bg)
-                    .border_1()
-                    .border_color(gpui::Rgba { a: 0.25, ..muted })
+                    .border_l(px(2.))
+                    .border_color(gpui::Rgba { a: 0.35, ..muted })
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted).child("Input"))
+                    .gap(px(2.))
+                    .child(div().text_size(px(10.)).text_color(muted).child("Input"))
                     .child(div().text_size(px(11.)).text_color(fg).child(trace.args_pretty.clone()))
-                    .child(div().pt(px(2.)).text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted).child("Output"))
+                    .child(div().pt(px(2.)).text_size(px(10.)).text_color(muted).child("Output"))
                     .child(div().text_size(px(11.)).text_color(if is_err { error_fg } else { fg }).child(output_snippet)),
             )
             .into_any_element()
@@ -3772,7 +3928,7 @@ impl Workbench {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .on_scroll_wheel(cx.listener(|_, _: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
                 cx.stop_propagation();
             }))
             .flex()
@@ -3880,7 +4036,7 @@ impl Workbench {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .on_scroll_wheel(cx.listener(|_, _: &gpui::ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
                     cx.stop_propagation();
                 }))
                 .flex()
