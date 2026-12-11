@@ -170,6 +170,24 @@ impl InputView {
         self.text.borrow().visual_lines.max(1)
     }
 
+    /// Wheel / touchpad scroll for multiline composers (Agent chat). Returns false when not scrollable.
+    pub fn nudge_scroll_y(&mut self, delta_px: f32) -> bool {
+        let mut text = self.text.borrow_mut();
+        let pitch = text.line_height.max(1.);
+        let viewport = pitch * 12.; // matches agent composer clamp
+        let content = text.visual_lines.max(1) as f32 * pitch + 4.;
+        let max_scroll = (content - viewport).max(0.);
+        if max_scroll <= 0. {
+            return false;
+        }
+        let next = (text.scroll_y - delta_px).clamp(0., max_scroll);
+        if (next - text.scroll_y).abs() < 0.01 {
+            return false;
+        }
+        text.scroll_y = next;
+        true
+    }
+
     /// `x_of_char` as it reads later in the frame, once the input painted.
     pub fn x_of_char_after_paint(&self) -> impl Fn(&str, usize) -> f32 + 'static {
         let text = self.text.clone();
@@ -909,6 +927,18 @@ impl Workbench {
             .on_mouse_move(cx.listener(move |workbench, event, window, cx| workbench.input_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
+            .when(matches!(id, InputId::AgentChat | InputId::Find | InputId::Replace), |input| {
+                input.on_scroll_wheel(cx.listener(move |workbench, event: &gpui::ScrollWheelEvent, _, cx| {
+                    let delta = match event.delta {
+                        gpui::ScrollDelta::Lines(point) => point.y * 19.,
+                        gpui::ScrollDelta::Pixels(point) => f32::from(point.y),
+                    };
+                    if workbench.input_view_mut(id).nudge_scroll_y(delta) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
             .child(
                 canvas(
                     move |_, _, _| (),
@@ -1013,8 +1043,14 @@ impl Workbench {
                             let caret_line = &lines[caret_row].2;
                             let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
                             let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
-                            scroll_y = text.scroll_y.max(caret_top + glyph_height - height).min(caret_top);
-                            scroll_y = scroll_y.min(lines.len() as f32 * pitch + 4. - height).max(0.);
+                            let max_scroll = (lines.len() as f32 * pitch + 4. - height).max(0.);
+                            // Keep free wheel scroll; only pull the caret into view when it would leave the viewport.
+                            scroll_y = text.scroll_y.clamp(0., max_scroll);
+                            if caret_top < scroll_y {
+                                scroll_y = caret_top.clamp(0., max_scroll);
+                            } else if caret_top + glyph_height > scroll_y + height {
+                                scroll_y = (caret_top + glyph_height - height).clamp(0., max_scroll);
+                            }
                         }
                         let top = f32::from(content_top) - scroll_y;
                         for (row, (start, _, line)) in lines.iter().enumerate() {

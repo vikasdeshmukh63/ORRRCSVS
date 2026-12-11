@@ -132,6 +132,8 @@ pub(crate) struct AgentSettingsForm {
     pub model_menu_scroll: ScrollHandle,
     pub mcp_list_scroll: ScrollHandle,
     pub yepapi_tools_scroll: ScrollHandle,
+    /// Main settings content pane (native overflow — nested menus can receive the wheel).
+    pub content_scroll: ScrollHandle,
 }
 
 impl AgentSettingsForm {
@@ -175,6 +177,7 @@ impl AgentSettingsForm {
             model_menu_scroll: ScrollHandle::new(),
             mcp_list_scroll: ScrollHandle::new(),
             yepapi_tools_scroll: ScrollHandle::new(),
+            content_scroll: ScrollHandle::new(),
         }
     }
 
@@ -272,6 +275,8 @@ impl Workbench {
         self.apply_agent_settings_from_disk(cx);
         self.refresh_mcp_server_listings(cx);
         self.refresh_yepapi_settings(cx);
+        self.agent_chat.mode_menu_open = false;
+        self.agent_chat.model_menu_open = false;
         self.agent_chat.settings.open = true;
         self.agent_chat.settings.section = AgentSettingsSection::Connection;
         self.agent_chat.settings.provider_menu_open = false;
@@ -954,16 +959,7 @@ impl Workbench {
             AgentSettingsSection::SourceControl => self.render_agent_settings_source_control(fg, muted, border, hover, button_bg, button_fg, window, cx),
             AgentSettingsSection::Behavior => self.render_agent_settings_behavior(fg, muted, border, hover, cx),
             AgentSettingsSection::Integrations => {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("MCP Servers"))
-                    .child(div().text_size(px(11.)).text_color(muted).child("Enable or disable tools from MCP servers configured in this workspace."))
-                    .child(self.render_mcp_server_manager(fg, muted, border, hover, cx))
-                    .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("YepAPI"))
-                    .child(self.render_yepapi_integration(window, fg, muted, border, hover, cx))
-                    .into_any_element()
+                self.render_agent_settings_integrations(window, fg, muted, border, hover, cx)
             }
         };
 
@@ -979,9 +975,7 @@ impl Workbench {
 
         let content_col = div()
             .id("orca-agent-settings-content")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -1000,22 +994,43 @@ impl Workbench {
                     .child(self.agent_settings_button("Close", CLOSE_AGENT_SETTINGS_COMMAND, true, cx)),
             );
 
+        // Native overflow scroll (not `scrollable()`): the workbench list scroll layer captures the
+        // wheel in Capture phase and steals it from nested provider/model/MCP lists. Plain
+        // overflow_y_scroll hits the deepest scrollable under the pointer instead.
+        let content_scroll = self.agent_chat.settings.content_scroll.clone();
+        let content_pane = div()
+            .id("orca-agent-settings-scroll")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&content_scroll)
+            .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
+                cx.stop_propagation();
+            }))
+            .child(content_col);
+
+        // Stretch + min_h_0 so the scrollable pane gets a bounded height (items_start broke scrolling).
         let body = div()
             .id("orca-agent-settings-body")
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_row()
-            .items_start()
+            .items_stretch()
             .gap(px(0.))
-            .w_full()
-            .min_h_0()
             .child(nav)
-            .child(self.scrollable("orca-agent-settings-scroll", None, content_col, cx).flex_1().min_h_0().min_w_0());
+            .child(content_pane);
 
         div()
             .id("orca-agent-settings")
             .flex_1()
             .min_h_0()
             .w_full()
+            .flex()
+            .flex_col()
             .bg(bg)
             .child(body)
             .into_any_element()
@@ -1029,34 +1044,40 @@ impl Workbench {
         border: gpui::Rgba,
         hover: gpui::Rgba,
         button_bg: gpui::Rgba,
-        button_fg: gpui::Rgba,
+        _button_fg: gpui::Rgba,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let mut col = div()
-            .id("orca-agent-settings-nav")
-            .w(px(200.))
-            .flex_none()
+            .id("orca-agent-settings-nav-items")
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .px(px(10.))
-            .py(px(12.))
-            .border_r_1()
-            .border_color(border)
-            .bg(self.color("sideBar.background"));
+            .px(px(8.))
+            .py(px(10.));
         let mut last_group = "";
         for (index, section) in AgentSettingsSection::all().iter().copied().enumerate() {
             if section.group() != last_group {
                 last_group = section.group();
+                // Group labels are not clickable — quieter than tabs so they read as section titles.
                 col = col.child(
                     div()
-                        .mt(if index == 0 { px(0.) } else { px(10.) })
+                        .id(("orca-agent-settings-nav-group", index))
+                        .mt(if index == 0 { px(0.) } else { px(12.) })
                         .mb(px(4.))
                         .px(px(8.))
-                        .text_size(px(10.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(muted)
-                        .child(last_group.to_ascii_uppercase()),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().h(px(1.)).flex_1().bg(gpui::Rgba { a: 0.35, ..border }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .text_color(muted)
+                                .child(format!("{last_group}")),
+                        )
+                        .child(div().h(px(1.)).flex_1().bg(gpui::Rgba { a: 0.35, ..border })),
                 );
             }
             let selected = section == active;
@@ -1065,12 +1086,23 @@ impl Workbench {
                     .id(("orca-agent-settings-nav-item", index))
                     .w_full()
                     .px(px(10.))
-                    .py(px(7.))
+                    .py(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(selected, |tab| tab.bg(button_bg).text_color(button_fg))
+                    .border_l(px(2.))
+                    .border_color(if selected {
+                        button_bg
+                    } else {
+                        gpui::Rgba { a: 0., ..border }
+                    })
+                    .when(selected, |tab| tab.bg(hover).text_color(fg))
                     .when(!selected, |tab| tab.text_color(muted).hover(|s| s.bg(hover).text_color(fg)))
-                    .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).child(section.label()))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(if selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
+                            .child(section.label()),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
@@ -1082,7 +1114,17 @@ impl Workbench {
                     ),
             );
         }
-        col.into_any_element()
+        // Scrollable left rail so long nav + group labels stay reachable.
+        self.scrollable("orca-agent-settings-nav-scroll", None, col, cx)
+            .id("orca-agent-settings-nav")
+            .w(px(200.))
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .border_r_1()
+            .border_color(border)
+            .bg(self.color("sideBar.background"))
+            .into_any_element()
     }
 
     fn render_agent_settings_connection(
@@ -1198,12 +1240,12 @@ impl Workbench {
                 div()
                     .id("orca-agent-provider-dropdown")
                     .w_full()
-                    .h(px(32.))
+                    .h(px(36.))
                     .px(px(10.))
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .border_1()
                     .border_color(border)
-                    .bg(self.color("input.background"))
+                    .bg(self.color("editor.background"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1221,48 +1263,66 @@ impl Workbench {
                     ),
             )
             .when(provider_open, |el| {
-                let menu = self
-                    .scrollable(
-                        "orca-agent-provider-menu-scroll",
-                        Some(&self.agent_chat.settings.provider_menu_scroll),
-                        provider_menu,
-                        cx,
-                    )
+                let scroll = self.agent_chat.settings.provider_menu_scroll.clone();
+                let menu = div()
                     .id("orca-agent-provider-menu")
                     .w_full()
                     .h(px(280.))
                     .min_h_0()
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .border_1()
                     .border_color(border)
                     .bg(self.color("input.background"))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
                         cx.stop_propagation();
-                    }));
+                    }))
+                    .child(provider_menu);
                 el.child(menu)
             });
 
         let base_field = self.agent_settings_field(InputId::AgentBaseUrl, base_placeholder, false, window, cx);
         let key_field = self.agent_settings_field(InputId::AgentApiKey, key_placeholder, true, window, cx);
 
+        let key_badge = if key_saved {
+            "Saved"
+        } else if optional_key {
+            "Optional"
+        } else {
+            "Required"
+        };
+        let key_card_border = if provider.needs_api_key() && !key_saved {
+            self.color("focusBorder")
+        } else {
+            border
+        };
+
         div()
             .id("orca-agent-settings-connection")
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Provider"))
-            .child(div().text_size(px(11.)).text_color(muted).child("Choose where chat requests go."))
-            .child(provider_dropdown)
+            .child(self.agent_settings_group_title("Provider", fg))
+            .child(self.agent_settings_labeled_block(
+                "orca-agent-provider-block",
+                "Chat Provider",
+                "Choose where chat requests go.",
+                fg,
+                muted,
+                border,
+                provider_dropdown.into_any_element(),
+            ))
             .when(provider.shows_base_url(), |panel| {
-                panel
-                    .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Base URL"))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child("OpenAI-compatible root ending in /v1. Paste …/chat/completions and it is trimmed."),
-                    )
-                    .child(base_field)
+                panel.child(self.agent_settings_labeled_block(
+                    "orca-agent-base-url-block",
+                    "Base URL",
+                    "OpenAI-compatible root ending in /v1. Paste …/chat/completions and it is trimmed.",
+                    fg,
+                    muted,
+                    border,
+                    base_field,
+                ))
             })
             // Always show the API key card so cloud keys are never scrolled past / buried.
             .child(
@@ -1272,29 +1332,21 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .p(px(10.))
-                    .rounded(px(6.))
+                    .px(px(10.))
+                    .py(px(10.))
+                    .rounded(px(8.))
                     .border_1()
-                    .border_color(if provider.needs_api_key() && !key_saved {
-                        self.color("focusBorder")
-                    } else {
-                        border
-                    })
+                    .border_color(key_card_border)
                     .bg(self.color("input.background"))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child(key_title))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(muted)
-                                    .child(if key_saved { "Saved" } else if optional_key { "Optional" } else { "Required" }),
-                            ),
+                            .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(key_title))
+                            .child(div().text_size(px(11.)).text_color(muted).child(key_badge)),
                     )
-                    .child(div().text_size(px(11.)).text_color(muted).child(key_hint))
+                    .child(div().text_size(px(11.)).line_height(px(15.)).text_color(muted).child(key_hint))
                     .child(key_field)
                     .child(
                         div()
@@ -1306,56 +1358,46 @@ impl Workbench {
                     ),
             )
             .when(mock, |panel| {
-                panel.child(
-                    div()
-                        .id("orca-agent-disable-mock")
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(border)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hover))
-                        .child(div().text_size(px(12.)).text_color(fg).child("Offline mock is ON — click to use a live provider"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
-                                workbench.agent_chat.settings.use_mock = false;
-                                workbench.agent_chat.use_mock = false;
-                                let home = workbench.agent_user_home(cx);
-                                let mut settings = AgentSettings::load(&home);
-                                settings.use_mock = false;
-                                let _ = settings.save(&home);
-                                workbench.probe_agent_provider(window, cx);
-                                cx.notify();
-                            }),
-                        ),
-                )
+                panel.child(self.agent_settings_action_row(
+                    "orca-agent-disable-mock",
+                    "Offline Mock",
+                    "Mock responses are ON. Switch to a live provider to send real requests.",
+                    "Disable",
+                    |workbench, window, cx| {
+                        workbench.agent_chat.settings.use_mock = false;
+                        workbench.agent_chat.use_mock = false;
+                        let home = workbench.agent_user_home(cx);
+                        let mut settings = AgentSettings::load(&home);
+                        settings.use_mock = false;
+                        let _ = settings.save(&home);
+                        workbench.probe_agent_provider(window, cx);
+                        cx.notify();
+                    },
+                    fg,
+                    muted,
+                    border,
+                    hover,
+                    cx,
+                ))
             })
-            .when(!status.is_empty(), |panel| panel.child(div().text_size(px(11.)).text_color(muted).child(status)))
-            .child(
-                div()
-                    .id("orca-agent-goto-model")
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(border)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .child(div().text_size(px(11.)).text_color(muted).child("Next: pick a model on the Model tab →"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                            workbench.agent_chat.settings.section = AgentSettingsSection::Model;
-                            cx.notify();
-                        }),
-                    ),
-            )
+            .when(!status.is_empty(), |panel| {
+                panel.child(self.agent_settings_group_hint(status.as_ref(), muted))
+            })
+            .child(self.agent_settings_action_row(
+                "orca-agent-goto-model",
+                "Next Step",
+                "Pick a model after the provider and API key are set.",
+                "Models →",
+                |workbench, _window, cx| {
+                    workbench.agent_chat.settings.section = AgentSettingsSection::Model;
+                    cx.notify();
+                },
+                fg,
+                muted,
+                border,
+                hover,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -1429,12 +1471,12 @@ impl Workbench {
                 div()
                     .id("orca-agent-model-dropdown")
                     .w_full()
-                    .h(px(32.))
+                    .h(px(36.))
                     .px(px(10.))
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .border_1()
                     .border_color(border)
-                    .bg(self.color("input.background"))
+                    .bg(self.color("editor.background"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1461,25 +1503,22 @@ impl Workbench {
                     ),
             )
             .when(model_open, |el| {
-                let menu = model_menu.id("orca-agent-model-menu-items").w_full();
-                let scrolled = self
-                    .scrollable(
-                        "orca-agent-model-menu-scroll",
-                        Some(&self.agent_chat.settings.model_menu_scroll),
-                        menu,
-                        cx,
-                    )
+                let scroll = self.agent_chat.settings.model_menu_scroll.clone();
+                let scrolled = div()
                     .id("orca-agent-model-menu")
                     .w_full()
                     .h(px(260.))
                     .min_h_0()
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .border_1()
                     .border_color(border)
                     .bg(self.color("input.background"))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
                         cx.stop_propagation();
-                    }));
+                    }))
+                    .child(model_menu.id("orca-agent-model-menu-items").w_full());
                 el.child(scrolled)
             });
 
@@ -1497,46 +1536,66 @@ impl Workbench {
 
         let context_row = self.render_agent_context_window_row(fg, muted, border, hover, cx);
 
+        let model_hint = if local {
+            "Refresh Models when /models works, or type the id from your request body."
+        } else {
+            "Live list from the provider API. Add your API key on the Agents tab first."
+        };
+        let advanced_hint = if local {
+            "Must match the \"model\" value your server accepts."
+        } else {
+            "Type an id only if it appears in the live list above."
+        };
+
         div()
             .id("orca-agent-settings-model")
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Model"))
-            .child(
-                div().text_size(px(11.)).text_color(muted).child(if local {
-                    "Refresh Models when /models works, or type the id from your request body."
-                } else {
-                    "Live list from the provider API. Add your API key on the Connection tab first."
-                }),
-            )
-            .child(
+            .child(self.agent_settings_group_title("Model", fg))
+            .child(self.agent_settings_labeled_block(
+                "orca-agent-model-block",
+                "Selected Model",
+                model_hint,
+                fg,
+                muted,
+                border,
                 div()
+                    .w_full()
                     .flex()
-                    .flex_wrap()
+                    .flex_col()
                     .gap(px(8.))
-                    .child(self.agent_settings_button("Refresh Models", FETCH_AGENT_MODELS_COMMAND, !checking, cx)),
-            )
-            .child(model_dropdown)
-            .when(models_ready || local, |panel| {
-                panel
                     .child(
-                        div().text_size(px(11.)).text_color(muted).child(if local {
-                            "Model id (required) — must match the `\"model\"` value your server accepts"
-                        } else {
-                            "Advanced: type an id only if it appears in the live list above"
-                        }),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(self.agent_settings_button("Refresh Models", FETCH_AGENT_MODELS_COMMAND, !checking, cx)),
                     )
-                    .child(model_field)
+                    .child(model_dropdown)
+                    .into_any_element(),
+            ))
+            .when(models_ready || local, |panel| {
+                panel.child(self.agent_settings_labeled_block(
+                    "orca-agent-model-id-block",
+                    "Model Id",
+                    advanced_hint,
+                    fg,
+                    muted,
+                    border,
+                    model_field,
+                ))
             })
-            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Context Window"))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child("Must match the model's real context length (e.g. Ollama `context length`). Detect reads it from the server; Save keeps it."),
-            )
-            .child(context_row)
+            .child(self.agent_settings_group_title("Context Window", fg))
+            .child(self.agent_settings_labeled_block(
+                "orca-agent-context-block",
+                "Token Limit",
+                "Must match the model's real context length (e.g. Ollama context length). Detect reads it from the server; Save keeps it.",
+                fg,
+                muted,
+                border,
+                context_row,
+            ))
             .into_any_element()
     }
 
@@ -1650,7 +1709,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Preferences"))
+            .child(self.agent_settings_group_title("Preferences", fg))
             .child(self.agent_settings_described_toggle(
                 "orca-sc-format-on-write-general",
                 "Format on Agent Write",
@@ -1687,34 +1746,21 @@ impl Workbench {
                 hover,
                 cx,
             ))
-            .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("VS Code Settings"))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .child("Open the native editor settings UI for themes, keybindings, and workspace preferences."),
-            )
-            .child(
-                div()
-                    .id("orca-open-vscode-settings")
-                    .w(px(120.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .text_size(px(12.))
-                    .text_color(fg)
-                    .child("Open")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
-                            drop(workbench.execute_command("workbench.action.openSettings", vec![], window, cx));
-                        }),
-                    ),
-            )
+            .child(self.agent_settings_group_title("VS Code Settings", fg))
+            .child(self.agent_settings_action_row(
+                "orca-open-vscode-settings",
+                "Editor Settings",
+                "Open the native settings UI for themes, keybindings, and workspace preferences.",
+                "Open",
+                |workbench, window, cx| {
+                    drop(workbench.execute_command("workbench.action.openSettings", vec![], window, cx));
+                },
+                fg,
+                muted,
+                border,
+                hover,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -1751,9 +1797,9 @@ impl Workbench {
             .id("orca-agent-settings-source-control")
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(12.))
             // Pull Requests
-            .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Pull Requests"))
+            .child(self.agent_settings_group_title("Pull Requests", fg))
             .child(self.agent_settings_dropdown_row(
                 "orca-sc-review-provider",
                 "Review Provider",
@@ -1795,56 +1841,27 @@ impl Workbench {
                 hover,
                 cx,
             ))
-            .child(
-                div()
-                    .id("orca-sc-manage-origin")
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(self.color("input.background"))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child("Manage Origin Settings"))
-                            .child(div().text_size(px(11.)).text_color(muted).child("Open Origin (origin.cursor.com) team and review preferences.")),
-                    )
-                    .child(
-                        div()
-                            .id("orca-sc-manage-origin-open")
-                            .px(px(12.))
-                            .py(px(5.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(12.))
-                            .text_color(fg)
-                            .child("Open")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
-                                    drop(workbench.open_link(
-                                        super::opener::Target::Text("https://origin.cursor.com".into()),
-                                        super::opener::OpenOptions::default(),
-                                        window,
-                                        cx,
-                                    ));
-                                }),
-                            ),
-                    ),
-            )
+            .child(self.agent_settings_action_row(
+                "orca-sc-manage-origin",
+                "Manage Origin Settings",
+                "Open Origin (origin.cursor.com) team and review preferences.",
+                "Open",
+                |workbench, window, cx| {
+                    drop(workbench.open_link(
+                        super::opener::Target::Text("https://origin.cursor.com".into()),
+                        super::opener::OpenOptions::default(),
+                        window,
+                        cx,
+                    ));
+                },
+                fg,
+                muted,
+                border,
+                hover,
+                cx,
+            ))
             // Agent Review
-            .child(div().mt(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Agent Review"))
+            .child(self.agent_settings_group_title("Agent Review", fg))
             .child(self.agent_settings_described_toggle(
                 "orca-sc-auto-review",
                 "Start Agent Review on Commit",
@@ -1906,7 +1923,7 @@ impl Workbench {
                 cx,
             ))
             // Attribution
-            .child(div().mt(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Attribution"))
+            .child(self.agent_settings_group_title("Attribution", fg))
             .child(self.agent_settings_described_toggle(
                 "orca-sc-commit-attribution",
                 "Commit Attribution",
@@ -1938,7 +1955,7 @@ impl Workbench {
                 cx,
             ))
             // Branches
-            .child(div().mt(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Branches"))
+            .child(self.agent_settings_group_title("Branches", fg))
             .child(self.agent_settings_dropdown_row(
                 "orca-sc-branch-prefix",
                 "Branch Prefix",
@@ -2043,7 +2060,9 @@ impl Workbench {
                     .flex_col()
                     .gap(px(2.))
                     .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(title))
-                    .child(div().text_size(px(11.)).text_color(muted).child(description)),
+                    .when(!description.is_empty(), |col| {
+                        col.child(div().text_size(px(11.)).text_color(muted).child(description))
+                    }),
             )
             .child(
                 div()
@@ -2143,10 +2162,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Editing"))
-            .child(self.agent_settings_toggle_row(
+            .child(self.agent_settings_group_title("Editing", fg))
+            .child(self.agent_settings_described_toggle(
                 "format-on-write",
-                "Format on agent write",
+                "Format on Agent Write",
+                "After the agent writes a file, run Format Document when a formatter exists.",
                 loaded.format_on_write,
                 |workbench, cx| {
                     let home = workbench.agent_user_home(cx);
@@ -2161,9 +2181,10 @@ impl Workbench {
                 hover,
                 cx,
             ))
-            .child(self.agent_settings_toggle_row(
+            .child(self.agent_settings_described_toggle(
                 "suggest-mode",
-                "Suggest mode switch before a turn",
+                "Suggest Mode Switch",
+                "Before a turn, ask when intent heuristics disagree with the current mode.",
                 loaded.suggest_mode,
                 |workbench, cx| {
                     let home = workbench.agent_user_home(cx);
@@ -2178,14 +2199,19 @@ impl Workbench {
                 hover,
                 cx,
             ))
-            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("Step Budget"))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child("Max model/tool rounds per turn. Large workspaces get extra headroom automatically. Hitting the budget soft-stops so you can continue."),
-            )
-            .child(self.render_agent_max_steps_row(fg, muted, border, hover, cx))
+            .child(self.agent_settings_group_title("Step Budget", fg))
+            .child({
+                let steps_row = self.render_agent_max_steps_row(fg, muted, border, hover, cx);
+                self.agent_settings_labeled_block(
+                    "orca-agent-step-budget-block",
+                    "Max Steps Per Turn",
+                    "Max model/tool rounds per turn. Large workspaces get extra headroom automatically. Hitting the budget soft-stops so you can continue.",
+                    fg,
+                    muted,
+                    border,
+                    steps_row,
+                )
+            })
             .into_any_element()
     }
 
@@ -2236,6 +2262,35 @@ impl Workbench {
         chips.into_any_element()
     }
 
+    fn render_agent_settings_integrations(
+        &mut self,
+        window: &mut Window,
+        fg: gpui::Rgba,
+        muted: gpui::Rgba,
+        border: gpui::Rgba,
+        hover: gpui::Rgba,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id("orca-agent-settings-integrations")
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.agent_settings_group_title("MCP Servers", fg))
+            .child(self.agent_settings_group_hint(
+                "Enable or disable tools from MCP servers configured in this workspace.",
+                muted,
+            ))
+            .child(self.render_mcp_server_manager(fg, muted, border, hover, cx))
+            .child(self.agent_settings_group_title("YepAPI", fg))
+            .child(self.agent_settings_group_hint(
+                "Optional paid SEO/data tools (MCP or HTTP). One key powers every enabled tool. Stored in the OS secret store, never mcp.json.",
+                muted,
+            ))
+            .child(self.render_yepapi_integration(window, fg, muted, border, hover, cx))
+            .into_any_element()
+    }
+
     fn render_yepapi_integration(
         &mut self,
         window: &mut Window,
@@ -2254,111 +2309,94 @@ impl Workbench {
         let key_field = self.agent_settings_field(InputId::YepApiKey, "yep_sk_…", true, window, cx);
         let tools = self.agent_chat.settings.yepapi_tools.clone();
 
-        let mut tool_list = div().flex().flex_col().gap(px(4.));
+        let mut tool_list = div().flex().flex_col().gap(px(8.));
         for (index, (_id, mcp, cat, on)) in tools.iter().enumerate() {
             let mcp_name = mcp.to_string();
+            let on = *on;
             tool_list = tool_list.child(
                 div()
                     .id(("orca-yepapi-tool", index))
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(self.color("input.background"))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
-                    .px(px(6.))
-                    .py(px(3.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(border)
+                    .gap(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(11.)).text_color(fg).child(mcp.clone()))
-                            .child(div().text_size(px(10.)).text_color(muted).child(cat.clone())),
+                            .gap(px(2.))
+                            .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(mcp.clone()))
+                            .child(div().text_size(px(11.)).text_color(muted).child(cat.clone())),
                     )
                     .child(
                         div()
-                            .id(("orca-yepapi-tool-toggle", index))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(10.))
-                            .text_color(fg)
-                            .child(if *on { "On" } else { "Off" })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
-                                    workbench.toggle_yepapi_tool(mcp_name.clone(), cx);
-                                }),
-                            ),
+                            .w(px(36.))
+                            .h(px(20.))
+                            .rounded(px(10.))
+                            .px(px(2.))
+                            .flex()
+                            .items_center()
+                            .when(on, |el| el.bg(self.color("button.background")).justify_end())
+                            .when(!on, |el| el.bg(border).justify_start())
+                            .child(div().size(px(16.)).rounded_full().bg(self.color("editor.background"))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
+                            workbench.toggle_yepapi_tool(mcp_name.clone(), cx);
+                        }),
                     ),
             );
         }
 
         div()
+            .id("orca-yepapi-integration")
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(8.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .bg(self.color("input.background"))
+            .gap(px(12.))
+            .child(self.agent_settings_described_toggle(
+                "orca-yepapi-enable",
+                "Enable YepAPI Tools",
+                "Allow the agent to call YepAPI tools when a key is saved.",
+                enabled,
+                |workbench, cx| {
+                    workbench.toggle_yepapi_enabled(cx);
+                },
+                fg,
+                muted,
+                border,
+                hover,
+                cx,
+            ))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(fg).child("YepAPI"))
-                    .child(
-                        div()
-                            .id("orca-yepapi-enable")
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child(if enabled { "Enabled" } else { "Disabled" })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                                    workbench.toggle_yepapi_enabled(cx);
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("Optional paid SEO/data tools (MCP or HTTP). Add your own API key from YepAPI — one key powers every enabled tool below. Stored in the OS secret store, never mcp.json."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .flex_wrap()
                     .child(
                         div()
                             .id("orca-yepapi-open-site")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(border)
                             .cursor_pointer()
                             .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(fg)
-                            .child("Get API Key on yepapi.com")
+                            .child("Get API Key")
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|_workbench, _: &gpui::MouseDownEvent, _, cx| {
@@ -2369,14 +2407,14 @@ impl Workbench {
                     .child(
                         div()
                             .id("orca-yepapi-open-docs")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(border)
                             .cursor_pointer()
                             .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(fg)
                             .child("Docs")
                             .on_mouse_down(
@@ -2389,14 +2427,14 @@ impl Workbench {
                     .child(
                         div()
                             .id("orca-yepapi-open-mcp-docs")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(border)
                             .cursor_pointer()
                             .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(fg)
                             .child("MCP Tools")
                             .on_mouse_down(
@@ -2407,153 +2445,124 @@ impl Workbench {
                             ),
                     ),
             )
-            .child(
+            .child(self.agent_settings_labeled_block(
+                "orca-yepapi-key-block",
+                "API Key",
+                if key_saved {
+                    "Key saved in OS secret store — paste a new yep_sk_… below to replace it."
+                } else {
+                    "Create a free key at yepapi.com ($5 credit), paste yep_sk_… here, then Save."
+                },
+                fg,
+                muted,
+                border,
                 div()
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child("Your API key"),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(if key_saved {
-                        "Key saved in OS secret store — paste a new yep_sk_… below to replace it"
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(key_field)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .id("orca-yepapi-save-key")
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(hover))
+                                    .text_size(px(12.))
+                                    .text_color(fg)
+                                    .child("Save Key")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                            workbench.save_yepapi_key(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("orca-yepapi-clear-key")
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(hover))
+                                    .text_size(px(12.))
+                                    .text_color(fg)
+                                    .child("Clear Key")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
+                                            workbench.clear_yepapi_key(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("orca-yepapi-test")
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(hover))
+                                    .text_size(px(12.))
+                                    .text_color(fg)
+                                    .child("Test Connection")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                                            workbench.test_yepapi_connection(window, cx);
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            ))
+            .child(self.agent_settings_dropdown_row(
+                "orca-yepapi-transport",
+                "Transport",
+                "Call tools over MCP or direct HTTP.",
+                if transport == "http" { "HTTP" } else { "MCP" },
+                |workbench, cx| {
+                    let next = if workbench.agent_chat.settings.yepapi_transport.to_string() == "mcp" {
+                        "http"
                     } else {
-                        "Create a free key at yepapi.com ($5 credit), paste yep_sk_… here, then Save"
-                    }),
-            )
-            .child(key_field)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .id("orca-yepapi-save-key")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child("Save Key for Tools")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                                    workbench.save_yepapi_key(cx);
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("orca-yepapi-clear-key")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child("Clear Key")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                                    workbench.clear_yepapi_key(cx);
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("orca-yepapi-test")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child("Test Connection")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
-                                    workbench.test_yepapi_connection(window, cx);
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(div().text_size(px(11.)).text_color(muted).child("Transport:"))
-                    .child(
-                        div()
-                            .id("orca-yepapi-transport-mcp")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(border)
-                            .when(transport == "mcp", |el| el.bg(hover))
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child("MCP")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                                    workbench.set_yepapi_transport("mcp", cx);
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("orca-yepapi-transport-http")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(border)
-                            .when(transport == "http", |el| el.bg(hover))
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child("HTTP")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|workbench, _: &gpui::MouseDownEvent, _, cx| {
-                                    workbench.set_yepapi_transport("http", cx);
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child("Tools (deny-by-default — toggle On; each call uses your saved YepAPI key)"),
-            )
+                        "mcp"
+                    };
+                    workbench.set_yepapi_transport(next, cx);
+                },
+                fg,
+                muted,
+                border,
+                hover,
+                cx,
+            ))
+            .child(self.agent_settings_group_hint(
+                "Tools are deny-by-default — toggle On; each call uses your saved YepAPI key.",
+                muted,
+            ))
             .child({
                 let scroll = self.agent_chat.settings.yepapi_tools_scroll.clone();
                 div()
                     .id("orca-yepapi-tools-scroll")
                     .w_full()
-                    .max_h(px(180.))
+                    .max_h(px(220.))
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(cx.listener(|_, _: &gpui::ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
                         cx.stop_propagation();
                     }))
                     .child(tool_list)
@@ -2562,25 +2571,32 @@ impl Workbench {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(div().text_size(px(11.)).text_color(muted).child(format!("Balance: {}", if balance.is_empty() { "—" } else { balance.as_ref() })))
-                    .child(div().text_size(px(11.)).text_color(muted).child(format!("Usage: {}", if spent.is_empty() { "—" } else { spent.as_ref() }))),
+                    .child(div().text_size(px(11.5)).text_color(muted).child(format!(
+                        "Balance: {}",
+                        if balance.is_empty() { "—" } else { balance.as_ref() }
+                    )))
+                    .child(div().text_size(px(11.5)).text_color(muted).child(format!(
+                        "Usage: {}",
+                        if spent.is_empty() { "—" } else { spent.as_ref() }
+                    ))),
             )
-            .when(!status.is_empty(), |panel| panel.child(div().text_size(px(11.)).text_color(muted).child(status)))
+            .when(!status.is_empty(), |panel| panel.child(self.agent_settings_group_hint(status.as_ref(), muted)))
             .child(
                 div()
                     .flex()
-                    .gap(px(6.))
+                    .gap(px(8.))
+                    .flex_wrap()
                     .child(
                         div()
                             .id("orca-yepapi-uninstall")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(border)
                             .cursor_pointer()
                             .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(fg)
                             .child("Uninstall")
                             .on_mouse_down(
@@ -2593,14 +2609,14 @@ impl Workbench {
                     .child(
                         div()
                             .id("orca-yepapi-uninstall-wipe")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(border)
                             .cursor_pointer()
                             .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(fg)
                             .child("Uninstall + Wipe Key")
                             .on_mouse_down(
@@ -2630,7 +2646,7 @@ impl Workbench {
                 .child("No MCP servers configured. Add mcpServers to .orca/mcp.json or run /import-cursor.")
                 .into_any_element();
         }
-        let mut list = div().flex().flex_col().gap(px(6.));
+        let mut list = div().flex().flex_col().gap(px(8.));
         for (index, server) in servers.iter().enumerate() {
             let name = server.name.clone();
             let enabled = server.enabled;
@@ -2639,16 +2655,18 @@ impl Workbench {
                 div()
                     .id(("orca-mcp-row", index))
                     .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(4.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(border)
                     .bg(self.color("input.background"))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
                     .child(
                         div()
                             .flex_1()
@@ -2656,28 +2674,26 @@ impl Workbench {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(name.clone()))
-                            .child(div().truncate().text_size(px(10.5)).text_color(muted).child(summary)),
+                            .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(name.clone()))
+                            .child(div().truncate().text_size(px(11.)).text_color(muted).child(summary)),
                     )
                     .child(
                         div()
-                            .id(("orca-mcp-toggle", index))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover))
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .child(if enabled { "Enabled" } else { "Disabled" })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
-                                    workbench.toggle_mcp_server(name.clone(), window, cx);
-                                }),
-                            ),
+                            .w(px(36.))
+                            .h(px(20.))
+                            .rounded(px(10.))
+                            .px(px(2.))
+                            .flex()
+                            .items_center()
+                            .when(enabled, |el| el.bg(self.color("button.background")).justify_end())
+                            .when(!enabled, |el| el.bg(border).justify_start())
+                            .child(div().size(px(16.)).rounded_full().bg(self.color("editor.background"))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                            workbench.toggle_mcp_server(name.clone(), window, cx);
+                        }),
                     ),
             );
         }
@@ -2685,14 +2701,142 @@ impl Workbench {
         div()
             .id("orca-mcp-server-list")
             .w_full()
-            .max_h(px(180.))
+            .max_h(px(220.))
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .on_scroll_wheel(cx.listener(|_, _: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
                 cx.stop_propagation();
             }))
             .child(list)
+            .into_any_element()
+    }
+
+    /// Shared subsection title used by every settings tab.
+    fn agent_settings_group_title(&self, title: &str, fg: gpui::Rgba) -> gpui::AnyElement {
+        div()
+            .w_full()
+            .pt(px(2.))
+            .text_size(px(13.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(fg)
+            .child(SharedString::from(title.to_owned()))
+            .into_any_element()
+    }
+
+    /// Shared hint under a group title or control label.
+    fn agent_settings_group_hint(&self, hint: &str, muted: gpui::Rgba) -> gpui::AnyElement {
+        div()
+            .w_full()
+            .text_size(px(11.5))
+            .line_height(px(16.))
+            .text_color(muted)
+            .child(SharedString::from(hint.to_owned()))
+            .into_any_element()
+    }
+
+    /// Card shell shared by labeled controls across tabs.
+    fn agent_settings_card(&self, id: impl Into<gpui::ElementId>, border: gpui::Rgba, child: gpui::AnyElement) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(10.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(self.color("input.background"))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(child)
+            .into_any_element()
+    }
+
+    /// Title + hint + control stacked inside a card (Connection / Models / Integrations).
+    fn agent_settings_labeled_block(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        title: &str,
+        hint: &str,
+        fg: gpui::Rgba,
+        muted: gpui::Rgba,
+        border: gpui::Rgba,
+        control: gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        self.agent_settings_card(
+            id,
+            border,
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(SharedString::from(title.to_owned())))
+                .child(div().text_size(px(11.)).line_height(px(15.)).text_color(muted).child(SharedString::from(hint.to_owned())))
+                .child(control)
+                .into_any_element(),
+        )
+    }
+
+    /// Action row: description on the left, button on the right (General / Source Control).
+    fn agent_settings_action_row(
+        &self,
+        id: &'static str,
+        title: &str,
+        description: &str,
+        action: &str,
+        on_click: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+        fg: gpui::Rgba,
+        muted: gpui::Rgba,
+        border: gpui::Rgba,
+        hover: gpui::Rgba,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(self.color("input.background"))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(fg).child(SharedString::from(title.to_owned())))
+                    .child(div().text_size(px(11.)).text_color(muted).child(SharedString::from(description.to_owned()))),
+            )
+            .child(
+                div()
+                    .id(format!("{id}-action"))
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .text_size(px(12.))
+                    .text_color(fg)
+                    .child(SharedString::from(action.to_owned()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            on_click(workbench, window, cx);
+                        }),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -2715,10 +2859,10 @@ impl Workbench {
             .w_full()
             .h(px(36.))
             .px(px(10.))
-            .rounded(px(4.))
+            .rounded(px(6.))
             .border_1()
             .border_color(self.color(if focused { "focusBorder" } else { "input.border" }))
-            .bg(self.color("input.background"))
+            .bg(self.color("editor.background"))
             .flex()
             .items_center()
             .cursor_text()
@@ -2746,29 +2890,8 @@ impl Workbench {
         hover: gpui::Rgba,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        div()
-            .id(id)
-            .w_full()
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(fg).child(label))
-            .child(div().text_size(px(11.)).text_color(if on { fg } else { muted }).child(if on { "On" } else { "Off" }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
-                    toggle(workbench, cx);
-                }),
-            )
-            .into_any_element()
+        // Same card + switch chrome as described toggles (no description).
+        self.agent_settings_described_toggle(id, label, "", on, toggle, fg, muted, border, hover, cx)
     }
 
     fn agent_settings_button(&self, label: &'static str, command: &'static str, enabled: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -2776,7 +2899,7 @@ impl Workbench {
             .id(command)
             .px(px(10.))
             .py(px(5.))
-            .rounded(px(4.))
+            .rounded(px(6.))
             .border_1()
             .border_color(self.color("input.border"))
             .when(enabled, |btn| btn.cursor_pointer().hover(|style| style.bg(self.color("toolbar.hoverBackground"))))

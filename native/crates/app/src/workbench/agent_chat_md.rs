@@ -639,10 +639,10 @@ impl Workbench {
                 Block::Text { inline, marker, heading, indent, quote } => self.render_md_text(inline, marker.as_deref(), *heading, *indent, *quote, pal),
                 Block::Code { lang, code, tokens, indent } => self.render_md_code(lang, code, tokens, *indent, pal, format!("{scope}-code-{index}"), cx),
                 Block::Table { header, rows } => render_md_table(header, rows, pal),
-                Block::Rule => div().w_full().h(px(1.)).my(px(6.)).bg(pal.border).into_any_element(),
+                Block::Rule => div().w_full().h(px(1.)).my(px(4.)).bg(pal.border).into_any_element(),
             });
         }
-        div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(children).into_any_element()
+        div().w_full().min_w_0().flex().flex_col().gap(px(4.)).children(children).into_any_element()
     }
 
     fn render_md_text(&self, inline: &Inline, marker: Option<&str>, heading: Option<u8>, indent: usize, quote: bool, pal: &MdPalette) -> AnyElement {
@@ -661,9 +661,9 @@ impl Workbench {
             .flex()
             .gap(px(6.))
             .when(indent > 0, |row| row.pl(px(16. * indent as f32)))
-            .when(heading == Some(1), |row| row.mt(px(10.)).mb(px(2.)))
-            .when(heading == Some(2), |row| row.mt(px(8.)).mb(px(2.)))
-            .when(heading.is_some_and(|h| h >= 3), |row| row.mt(px(6.)));
+            .when(heading == Some(1), |row| row.mt(px(6.)).mb(px(1.)))
+            .when(heading == Some(2), |row| row.mt(px(5.)).mb(px(1.)))
+            .when(heading.is_some_and(|h| h >= 3), |row| row.mt(px(4.)));
         if let Some(marker) = marker {
             row = row.child(div().flex_none().min_w(px(16.)).text_size(px(size)).line_height(px(size * 1.55)).text_color(pal.agent_accent).child(SharedString::from(marker.to_owned())));
         }
