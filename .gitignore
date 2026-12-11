@@ -11,3 +11,4 @@
 /port/results/raw
 /result
 /native/target-agent
+.env
