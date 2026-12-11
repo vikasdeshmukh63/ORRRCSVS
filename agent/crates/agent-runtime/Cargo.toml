@@ -1,0 +1,39 @@
+[package]
+name = "agent-runtime"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "ORRRCSVS Agent OS production host: recovery, durable workers, AgentLoop, verified tools, approvals, tracing"
+
+[dependencies]
+agent-approval = { path = "../agent-approval" }
+agent-browser = { path = "../agent-browser" }
+agent-bus = { path = "../agent-bus" }
+agent-command-center = { path = "../agent-command-center" }
+agent-computer = { path = "../agent-computer" }
+agent-core = { path = "../agent-core" }
+agent-orch = { path = "../agent-orch" }
+agent-provider = { path = "../agent-provider" }
+agent-provider-yepapi = { path = "../agent-provider-yepapi" }
+agent-queue = { path = "../agent-queue" }
+agent-recovery = { path = "../agent-recovery" }
+agent-registry = { path = "../agent-registry" }
+agent-storage = { path = "../agent-storage" }
+agent-tasks = { path = "../agent-tasks" }
+agent-terminal = { path = "../agent-terminal" }
+agent-workflow = { path = "../agent-workflow" }
+async-trait.workspace = true
+futures.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
+uuid.workspace = true

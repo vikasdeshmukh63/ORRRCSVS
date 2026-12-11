@@ -1,0 +1,30 @@
+[package]
+name = "agent-command-center"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "ORRRCSVS Agent OS Command Center view-models: 8-section snapshots, workflow inspector, threat/perf gates"
+
+[dependencies]
+agent-approval = { path = "../agent-approval" }
+agent-bus = { path = "../agent-bus" }
+agent-queue = { path = "../agent-queue" }
+agent-recovery = { path = "../agent-recovery" }
+agent-registry = { path = "../agent-registry" }
+agent-storage = { path = "../agent-storage" }
+agent-tasks = { path = "../agent-tasks" }
+agent-workflow = { path = "../agent-workflow" }
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+uuid.workspace = true

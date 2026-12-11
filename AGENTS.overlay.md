@@ -29,6 +29,7 @@ Put new harness design and code under `agent/` first. Only add thin hooks into `
 ## Agentic product roadmap
 
 - Feature checklist, gaps, phases, and MVP cut: [`agent/docs/FEATURES.md`](agent/docs/FEATURES.md). Read it before planning or implementing harness work; update row statuses when something ships.
+- Agent OS live wiring (recovery, durable workers, verified tools, approvals, traces): [`agent/docs/runtime-integration.md`](agent/docs/runtime-integration.md) and crate `agent-runtime`.
 
 ## Knowledge graph (graphify)
 

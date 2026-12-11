@@ -73,6 +73,8 @@ pub struct TerminalView {
     /// Where each instance's pane painted, for its mouse events.
     pub(super) pane_bounds: HashMap<u32, Bounds<Pixels>>,
     hovered: Option<u32>,
+    /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
+    tab_hovered: Option<u32>,
     /// The instance a left button drag selects in.
     selecting: Option<u32>,
     /// The wheel's fraction of a line not scrolled yet.
@@ -205,6 +207,7 @@ impl TerminalView {
             metrics: None,
             pane_bounds: HashMap::new(),
             hovered: None,
+            tab_hovered: None,
             selecting: None,
             scroll_remainder: 0.,
             title_polling: false,
@@ -1576,7 +1579,7 @@ impl Workbench {
             .bg(background)
             .when(tabs_left, |body| body.flex_row_reverse())
             .child(panes)
-            .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, cx)))
+            .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, window.current_view(), cx)))
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1944,7 +1947,7 @@ impl Workbench {
 
     /// terminalTabsList.ts: one 22px row per terminal, `┌ ├ └` before the panes of a split group, the inline
     /// Split and Kill actions on hover once the list is wide enough.
-    fn terminal_tabs_list(&self, at_left: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn terminal_tabs_list(&self, at_left: bool, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.terminal_view;
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
@@ -1963,7 +1966,6 @@ impl Workbench {
                 let description = self.terminal_description(instance);
                 let row = div()
                     .id(("terminal-tab", id as usize))
-                    .group("terminal-tab")
                     .relative()
                     .debug_selector(move || format!("terminal-tab-{id}"))
                     .h(px(TAB_HEIGHT))
@@ -1994,15 +1996,24 @@ impl Workbench {
                     .children(instance.primary_status().and_then(|status| status.icon.map(|icon| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground))))))
                     .when(TABS_DEFAULT_WIDTH >= TABS_ACTIONBAR_MINIMUM_WIDTH, |row| {
                         row.child(
-                            // terminal.css: `.actions { display: none }`, shown on the hovered row.
+                            // terminal.css: `.tabs-list .actions { display: none }`, `display: block` on the hovered row.
                             div()
-                                .hidden()
+                                .debug_selector(move || format!("terminal-tab-actions-{id}"))
+                                .map(|actions| if view.tab_hovered == Some(id) { actions.flex() } else { actions.hidden() })
                                 .ml(px(6.))
-                                .group_hover("terminal-tab", |actions| actions.flex())
                                 .child(self.terminal_tab_action("split-horizontal", id, false, cx))
                                 .child(self.terminal_tab_action("trash", id, true, cx)),
                         )
                     })
+                    .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
+                        let view = &mut workbench.terminal_view;
+                        match hovered {
+                            true => view.tab_hovered = Some(id),
+                            false if view.tab_hovered == Some(id) => view.tab_hovered = None,
+                            false => return,
+                        }
+                        gpui::App::notify(cx, part);
+                    }))
                     .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                         workbench.terminal_view.set_active(id);
                         workbench.sync_terminals_to_host();

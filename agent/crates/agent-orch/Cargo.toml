@@ -1,0 +1,24 @@
+[package]
+name = "agent-orch"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "ORRRCSVS multi-agent supervisor: seven specialist roles, file leases, per-role model routing, and a task DAG scheduler"
+
+[dependencies]
+agent-bus = { path = "../agent-bus" }
+agent-core = { path = "../agent-core" }
+agent-queue = { path = "../agent-queue" }
+agent-registry = { path = "../agent-registry" }
+agent-storage = { path = "../agent-storage" }
+agent-tasks = { path = "../agent-tasks" }
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }

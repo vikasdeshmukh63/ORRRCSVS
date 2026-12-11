@@ -62,11 +62,13 @@ pub enum InputId {
     AgentApiKey,
     AgentModel,
     AgentBaseUrl,
+    /// Integrations → YepAPI API key (password field).
+    YepApiKey,
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 35] = [
+const INPUTS: [InputId; 36] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -102,6 +104,7 @@ const INPUTS: [InputId; 35] = [
     InputId::AgentApiKey,
     InputId::AgentModel,
     InputId::AgentBaseUrl,
+    InputId::YepApiKey,
 ];
 
 /// The view state of one input element.
@@ -126,6 +129,8 @@ struct InputText {
     line_height: f32,
     scroll: f32,
     scroll_y: f32,
+    /// Soft-wrapped visual row count from the last paint.
+    visual_lines: usize,
 }
 
 impl InputText {
@@ -159,6 +164,29 @@ impl InputView {
         self.selecting = false;
         self.blink = None;
         self.text = Rc::default();
+    }
+
+    /// Soft-wrapped visual rows from the last paint (Agent composer height).
+    pub fn visual_line_count(&self) -> usize {
+        self.text.borrow().visual_lines.max(1)
+    }
+
+    /// Wheel / touchpad scroll for multiline composers (Agent chat). Returns false when not scrollable.
+    pub fn nudge_scroll_y(&mut self, delta_px: f32) -> bool {
+        let mut text = self.text.borrow_mut();
+        let pitch = text.line_height.max(1.);
+        let viewport = pitch * 12.; // matches agent composer clamp
+        let content = text.visual_lines.max(1) as f32 * pitch + 4.;
+        let max_scroll = (content - viewport).max(0.);
+        if max_scroll <= 0. {
+            return false;
+        }
+        let next = (text.scroll_y - delta_px).clamp(0., max_scroll);
+        if (next - text.scroll_y).abs() < 0.01 {
+            return false;
+        }
+        text.scroll_y = next;
+        true
     }
 
     /// `x_of_char` as it reads later in the frame, once the input painted.
@@ -231,6 +259,7 @@ impl Workbench {
             InputId::AgentApiKey => &self.agent_chat.settings.api_key_view,
             InputId::AgentModel => &self.agent_chat.settings.model_view,
             InputId::AgentBaseUrl => &self.agent_chat.settings.base_url_view,
+            InputId::YepApiKey => &self.agent_chat.settings.yepapi_key_view,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -277,6 +306,7 @@ impl Workbench {
             InputId::AgentApiKey => &mut self.agent_chat.settings.api_key_view,
             InputId::AgentModel => &mut self.agent_chat.settings.model_view,
             InputId::AgentBaseUrl => &mut self.agent_chat.settings.base_url_view,
+            InputId::YepApiKey => &mut self.agent_chat.settings.yepapi_key_view,
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                 Some(input) => &mut input.view,
                 None => &mut self.rename.view,
@@ -323,6 +353,7 @@ impl Workbench {
             InputId::AgentApiKey => &self.agent_chat.settings.api_key_focus,
             InputId::AgentModel => &self.agent_chat.settings.model_focus,
             InputId::AgentBaseUrl => &self.agent_chat.settings.base_url_focus,
+            InputId::YepApiKey => &self.agent_chat.settings.yepapi_key_focus,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -366,6 +397,7 @@ impl Workbench {
             InputId::AgentApiKey => Some(&self.agent_chat.settings.api_key),
             InputId::AgentModel => Some(&self.agent_chat.settings.model),
             InputId::AgentBaseUrl => Some(&self.agent_chat.settings.base_url),
+            InputId::YepApiKey => Some(&self.agent_chat.settings.yepapi_key),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -523,6 +555,16 @@ impl Workbench {
             }
             InputId::AgentApiKey => {
                 edit(&mut self.agent_chat.settings.api_key);
+                // Pasting a full key should immediately refresh the live model catalog.
+                let key = self.agent_chat.settings.api_key.value.trim().to_owned();
+                if key.len() >= 16
+                    && !matches!(
+                        self.agent_chat.settings.fetch_state,
+                        super::agent_settings::ModelsFetchState::Checking
+                    )
+                {
+                    self.probe_agent_provider(window, cx);
+                }
                 cx.notify();
                 Outcome::done()
             }
@@ -533,6 +575,11 @@ impl Workbench {
             }
             InputId::AgentBaseUrl => {
                 edit(&mut self.agent_chat.settings.base_url);
+                cx.notify();
+                Outcome::done()
+            }
+            InputId::YepApiKey => {
+                edit(&mut self.agent_chat.settings.yepapi_key);
                 cx.notify();
                 Outcome::done()
             }
@@ -579,6 +626,7 @@ impl Workbench {
         let id = self.focused_input(window)?;
         let selected = self.input_box(id)?.selected_text();
         let password = id == InputId::AgentApiKey
+            || id == InputId::YepApiKey
             || (id == InputId::QuickInput && self.quick_inputs.current().is_some_and(|input| input.password));
         match command {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" if selected.is_empty() || password => return Some(Outcome::done()),
@@ -591,8 +639,10 @@ impl Workbench {
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
-            // The find widget's textareas keep the line breaks of what is pasted, a single-line input drops them.
-            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
+            // Find / Replace / Orca Agent composer keep line breaks; other single-line inputs drop them.
+            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace | InputId::AgentChat) => {
+                input.insert(None, &super::find_widget::textarea_value(&pasted))
+            }
             "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
             _ => {}
         }))
@@ -608,8 +658,14 @@ impl Workbench {
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
         }
-        // Orca Agent: @-mention navigation / accept, else Enter submits the in-panel composer.
+        // Orca Agent: Shift+Enter inserts a newline; Enter submits (unless @-mention is open).
         if id == InputId::AgentChat && !modifiers.control && !modifiers.alt && !modifiers.platform {
+            // Esc stops a live turn first (even with @-mention open) so Stop is never trapped.
+            if keystroke.key == "escape" && self.agent_chat.turn_active() {
+                cx.stop_propagation();
+                self.agent_stop(cx);
+                return;
+            }
             if self.agent_mention_open() {
                 match keystroke.key.as_str() {
                     "up" if !modifiers.shift => {
@@ -634,6 +690,11 @@ impl Workbench {
                     }
                     _ => {}
                 }
+            }
+            if keystroke.key == "enter" && modifiers.shift {
+                cx.stop_propagation();
+                self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+                return;
             }
             if keystroke.key == "enter" && !modifiers.shift {
                 cx.stop_propagation();
@@ -804,9 +865,15 @@ impl Workbench {
         let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
+        let skill_accent = self.color("textLink.foreground");
+        let mention_accent = self.color("symbolIcon.variableForeground");
+        let link_accent = self.color("textLink.activeForeground");
+        let skill_bg_color = self.color("badge.background");
+        let mention_bg_color = self.color("editor.wordHighlightBackground");
         let layout = view.text.clone();
         let focus = self.input_focus(id).clone();
         let workbench = cx.entity();
+        let workbench_paint = workbench.clone();
         div()
             .id(match id {
                 InputId::QuickInput => gpui::ElementId::from("quick-input-text"),
@@ -846,6 +913,7 @@ impl Workbench {
                 InputId::AgentApiKey => "orca-agent-api-key-text".into(),
                 InputId::AgentModel => "orca-agent-model-text".into(),
                 InputId::AgentBaseUrl => "orca-agent-base-url-text".into(),
+                InputId::YepApiKey => "orca-yepapi-key-text".into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()
@@ -860,6 +928,18 @@ impl Workbench {
             .on_mouse_move(cx.listener(move |workbench, event, window, cx| workbench.input_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
+            .when(matches!(id, InputId::AgentChat | InputId::Find | InputId::Replace), |input| {
+                input.on_scroll_wheel(cx.listener(move |workbench, event: &gpui::ScrollWheelEvent, _, cx| {
+                    let delta = match event.delta {
+                        gpui::ScrollDelta::Lines(point) => point.y * 19.,
+                        gpui::ScrollDelta::Pixels(point) => f32::from(point.y),
+                    };
+                    if workbench.input_view_mut(id).nudge_scroll_y(delta) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
             .child(
                 canvas(
                     move |_, _, _| (),
@@ -868,6 +948,22 @@ impl Workbench {
                         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
                         let line_height = px(18.);
                         let origin_y = bounds.origin.y + (bounds.size.height - line_height) / 2.;
+                        let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
+                        // Find / Replace / Orca Agent composer are textareas (top-aligned lines).
+                        let soft_wrap = matches!(id, InputId::AgentChat);
+                        let multiline = soft_wrap || matches!(id, InputId::Find | InputId::Replace) || display.contains('\n');
+                        let (line_height, content_top) = if multiline { (px(19.), bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
+                        let max_wrap_w = f32::from(bounds.size.width).max(8.);
+                        let skill_color = skill_accent;
+                        let mention_color = mention_accent;
+                        let link_color = link_accent;
+                        let skill_bg = skill_bg_color;
+                        let mention_bg = mention_bg_color;
+                        let highlights = if soft_wrap {
+                            composer_token_highlights(&display)
+                        } else {
+                            Vec::new()
+                        };
                         if let Some(placeholder) = placeholder {
                             let shape = |text: String, window: &mut Window| {
                                 let run = TextRun { len: text.len(), font: font.clone(), color: placeholder_color.into(), background_color: None, underline: None, strikethrough: None };
@@ -880,45 +976,66 @@ impl Workbench {
                                 kept.pop();
                                 line = shape(format!("{}\u{2026}", kept.iter().collect::<String>()), window);
                             }
-                            let _ = line.paint(point(bounds.origin.x, origin_y), line_height, gpui::TextAlign::Left, None, window, cx);
+                            let _ = line.paint(point(bounds.origin.x, content_top), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
-                        let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
-                        // The find widget's textarea: lines 19px apart below its 2px padding, scrolled to the caret.
-                        let multiline = display.contains('\n');
-                        let (line_height, content_top) = if multiline { (px(19.), bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
                         let mut lines = Vec::new();
-                        let (mut byte_start, mut char_start) = (0, 0);
+                        let (mut byte_start, mut char_start) = (0usize, 0usize);
                         for line_text in display.split('\n') {
                             let byte_end = byte_start + line_text.len();
-                            let mut runs = Vec::new();
-                            match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
-                                Some(marked) if !marked.is_empty() => {
-                                    runs.push(plain(marked.start - byte_start));
-                                    let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
-                                    runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
-                                    runs.push(plain(byte_end - marked.end));
+                            let segments = if soft_wrap {
+                                soft_wrap_segments(window, line_text, &font, font_size, max_wrap_w)
+                            } else {
+                                vec![(0usize, line_text.to_owned())]
+                            };
+                            let mut seg_char = 0usize;
+                            for (seg_char_off, seg_text) in segments {
+                                let seg_byte = line_text.chars().take(seg_char_off).map(char::len_utf8).sum::<usize>();
+                                let abs_byte = byte_start + seg_byte;
+                                let abs_char = char_start + seg_char_off;
+                                let seg_byte_end = abs_byte + seg_text.len();
+                                let mut runs = composer_runs_for_slice(
+                                    &font,
+                                    text_color,
+                                    skill_color,
+                                    mention_color,
+                                    link_color,
+                                    skill_bg,
+                                    mention_bg,
+                                    &highlights,
+                                    abs_byte,
+                                    seg_byte_end,
+                                    marked.as_ref(),
+                                );
+                                if runs.is_empty() {
+                                    runs.push(plain(seg_text.len()));
                                 }
-                                _ => runs.push(plain(line_text.len())),
+                                let line = window.text_system().shape_line(seg_text.into(), font_size, &runs, None);
+                                lines.push((abs_byte, abs_char, line));
+                                seg_char = seg_char_off + lines.last().map(|(_, _, l)| l.text.chars().count()).unwrap_or(0);
+                                let _ = seg_char;
                             }
-                            runs.retain(|run| run.len > 0);
-                            let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
-                            lines.push((byte_start, char_start, line));
                             byte_start = byte_end + 1;
                             char_start += line_text.chars().count() + 1;
+                        }
+                        if lines.is_empty() {
+                            let line = window.text_system().shape_line("".into(), font_size, &[plain(0)], None);
+                            lines.push((0, 0, line));
                         }
                         let caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
                         let caret_x = f32::from(lines[caret_row].2.x_for_index(caret - lines[caret_row].0));
                         let width = f32::from(bounds.size.width);
                         let content_width = lines.iter().map(|(_, _, line)| f32::from(line.width())).fold(0., f32::max);
                         let mut text = layout.borrow_mut();
-                        let mut scroll = text.scroll;
-                        if caret_x - scroll > width - 1. {
-                            scroll = caret_x - width + 1.;
+                        let mut scroll = if soft_wrap { 0. } else { text.scroll };
+                        if !soft_wrap {
+                            if caret_x - scroll > width - 1. {
+                                scroll = caret_x - width + 1.;
+                            }
+                            if caret_x < scroll {
+                                scroll = caret_x;
+                            }
+                            scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
                         }
-                        if caret_x < scroll {
-                            scroll = caret_x;
-                        }
-                        scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
                         let left = f32::from(bounds.origin.x) - scroll;
                         let mut scroll_y = 0.;
                         if multiline {
@@ -927,8 +1044,14 @@ impl Workbench {
                             let caret_line = &lines[caret_row].2;
                             let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
                             let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
-                            scroll_y = text.scroll_y.max(caret_top + glyph_height - height).min(caret_top);
-                            scroll_y = scroll_y.min(lines.len() as f32 * pitch + 4. - height).max(0.);
+                            let max_scroll = (lines.len() as f32 * pitch + 4. - height).max(0.);
+                            // Keep free wheel scroll; only pull the caret into view when it would leave the viewport.
+                            scroll_y = text.scroll_y.clamp(0., max_scroll);
+                            if caret_top < scroll_y {
+                                scroll_y = caret_top.clamp(0., max_scroll);
+                            } else if caret_top + glyph_height > scroll_y + height {
+                                scroll_y = (caret_top + glyph_height - height).clamp(0., max_scroll);
+                            }
                         }
                         let top = f32::from(content_top) - scroll_y;
                         for (row, (start, _, line)) in lines.iter().enumerate() {
@@ -946,9 +1069,27 @@ impl Workbench {
                             let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
+                        let visual_lines = lines.len().max(1);
+                        let prev_visual = text.visual_lines;
                         let lines = lines.into_iter().map(|(_, char_start, line)| (char_start, line)).collect();
-                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
+                        *text = InputText {
+                            lines,
+                            left: f32::from(bounds.origin.x),
+                            top,
+                            line_height: f32::from(line_height),
+                            scroll,
+                            scroll_y,
+                            visual_lines,
+                        };
                         drop(text);
+                        // Defer: notifying during paint can leave a sibling Drawable past Prepaint and panic
+                        // ("must call prepaint before paint") when the composer soft-wrap line count changes.
+                        if soft_wrap && visual_lines != prev_visual {
+                            let workbench = workbench_paint.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = workbench.update(cx, |_, cx| cx.notify());
+                            });
+                        }
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },
                 )
@@ -971,4 +1112,198 @@ pub fn utf16_to_chars(text: &str, offset: usize) -> usize {
 
 pub fn chars_to_utf16(text: &str, chars: usize) -> usize {
     text.chars().take(chars).map(char::len_utf16).sum()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComposerHl {
+    Skill,
+    Mention,
+    Link,
+}
+
+/// Byte ranges for `/skills`, `@files`, and `http(s)` links inside the Agent composer.
+fn composer_token_highlights(text: &str) -> Vec<(usize, usize, ComposerHl)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (byte, ch) = chars[i];
+        let boundary = i == 0 || chars[i - 1].1.is_whitespace();
+        if boundary && (text[byte..].starts_with("https://") || text[byte..].starts_with("http://")) {
+            let start = byte;
+            let mut j = i + if text[byte..].starts_with("https://") { "https://".chars().count() } else { "http://".chars().count() };
+            while j < chars.len() && !chars[j].1.is_whitespace() && !matches!(chars[j].1, ')' | ']' | '"' | '\'') {
+                j += 1;
+            }
+            while j > i + 1 && matches!(chars[j - 1].1, '.' | ',' | ';' | ':' | '!' | '?') {
+                j -= 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            if end > start {
+                out.push((start, end, ComposerHl::Link));
+            }
+            i = j;
+            continue;
+        }
+        if boundary && ch == '@' {
+            let start = byte;
+            let mut j = i + 1;
+            while j < chars.len() && !chars[j].1.is_whitespace() {
+                j += 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            if end > start + ch.len_utf8() {
+                out.push((start, end, ComposerHl::Mention));
+            }
+            i = j;
+            continue;
+        }
+        if boundary && ch == '/' {
+            let start = byte;
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || matches!(chars[j].1, '-' | '_' | '.')) {
+                j += 1;
+            }
+            let id: String = chars[i + 1..j].iter().map(|(_, c)| *c).collect();
+            if id.eq_ignore_ascii_case("skill") && j < chars.len() && chars[j].1 == ' ' {
+                j += 1;
+                while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || matches!(chars[j].1, '-' | '_' | '.')) {
+                    j += 1;
+                }
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            if !id.is_empty() {
+                out.push((start, end, ComposerHl::Skill));
+            }
+            i = j.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn soft_wrap_segments(window: &mut Window, line: &str, font: &Font, font_size: gpui::Pixels, max_w: f32) -> Vec<(usize, String)> {
+    if line.is_empty() {
+        return vec![(0, String::new())];
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut lo = 1usize;
+        let mut hi = chars.len() - start;
+        let mut best = 1usize;
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            let slice: String = chars[start..start + mid].iter().collect();
+            let run = TextRun {
+                len: slice.len(),
+                font: font.clone(),
+                color: gpui::rgba(0xffffff_ff).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(slice.into(), font_size, &[run], None);
+            if f32::from(shaped.width) <= max_w || mid == 1 {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        // Prefer breaking after whitespace when the wrap is not the whole remainder.
+        if start + best < chars.len() {
+            if let Some(rel) = chars[start..start + best].iter().rposition(|c| c.is_whitespace()) {
+                if rel > 0 {
+                    best = rel + 1;
+                }
+            }
+        }
+        let slice: String = chars[start..start + best].iter().collect();
+        out.push((start, slice));
+        start += best;
+    }
+    out
+}
+
+#[cfg(test)]
+mod composer_highlight_tests {
+    use super::*;
+
+    #[test]
+    fn highlights_skills_mentions_and_links() {
+        let text = "use /rust-anything on @src/main.rs see https://example.com/x";
+        let hits = composer_token_highlights(text);
+        assert!(hits.iter().any(|(s, e, k)| *k == ComposerHl::Skill && &text[*s..*e] == "/rust-anything"), "{hits:?}");
+        assert!(hits.iter().any(|(s, e, k)| *k == ComposerHl::Mention && text[*s..*e].starts_with("@src/")), "{hits:?}");
+        assert!(hits.iter().any(|(s, e, k)| *k == ComposerHl::Link && text[*s..*e].starts_with("https://")), "{hits:?}");
+    }
+}
+
+fn composer_runs_for_slice(
+    font: &Font,
+    text_color: gpui::Rgba,
+    skill_color: gpui::Rgba,
+    mention_color: gpui::Rgba,
+    link_color: gpui::Rgba,
+    skill_bg: gpui::Rgba,
+    mention_bg: gpui::Rgba,
+    highlights: &[(usize, usize, ComposerHl)],
+    abs_byte: usize,
+    seg_byte_end: usize,
+    marked: Option<&Range<usize>>,
+) -> Vec<TextRun> {
+    let len = seg_byte_end.saturating_sub(abs_byte);
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut cuts = vec![0usize, len];
+    for (start, end, _) in highlights {
+        let s = (*start).saturating_sub(abs_byte).min(len);
+        let e = (*end).saturating_sub(abs_byte).min(len);
+        if s < e {
+            cuts.push(s);
+            cuts.push(e);
+        }
+    }
+    if let Some(marked) = marked {
+        let s = marked.start.saturating_sub(abs_byte).min(len);
+        let e = marked.end.saturating_sub(abs_byte).min(len);
+        if s < e {
+            cuts.push(s);
+            cuts.push(e);
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut runs = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b {
+            continue;
+        }
+        let abs_a = abs_byte + a;
+        let abs_b = abs_byte + b;
+        let kind = highlights.iter().find(|(s, e, _)| *s <= abs_a && *e >= abs_b).map(|(_, _, k)| *k);
+        let (color, bg) = match kind {
+            Some(ComposerHl::Skill) => (skill_color, Some(skill_bg.into())),
+            Some(ComposerHl::Mention) => (mention_color, Some(mention_bg.into())),
+            Some(ComposerHl::Link) => (link_color, None),
+            None => (text_color, None),
+        };
+        let underline = marked
+            .filter(|m| m.start <= abs_a && m.end >= abs_b)
+            .map(|_| UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false });
+        runs.push(TextRun {
+            len: b - a,
+            font: font.clone(),
+            color: color.into(),
+            background_color: bg,
+            underline,
+            strikethrough: None,
+        });
+    }
+    runs
 }
